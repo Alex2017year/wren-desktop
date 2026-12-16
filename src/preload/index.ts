@@ -35,7 +35,13 @@ import type {
   PluginView,
   Settings,
   SettingsUpdate,
-  ToolPolicy
+  ToolPolicy,
+  SopDraft,
+  SopDraftEdit,
+  SopEntry,
+  SopLibraryInfo,
+  SopMatch,
+  SopSimilar
 } from '@shared/types'
 
 const on = <T>(channel: string, cb: (v: T) => void): (() => void) => {
@@ -144,6 +150,24 @@ const api = {
     /** Saves a new file next to the original (or where the user picks); never over it. Null if cancelled. */
     write: (id: string, saveAs?: boolean): Promise<DeckWriteResult | null> => ipcRenderer.invoke('deck:write', id, saveAs),
     open: (path: string, reveal?: boolean): Promise<boolean> => ipcRenderer.invoke('deck:open', path, reveal)
+  },
+  sop: {
+    /** Tells the main process which conversation is open, so PPT updates and drafts count as its work. */
+    setActive: (id: string | null): Promise<void> => ipcRenderer.invoke('sop:setActive', id),
+    summarize: (convId: string, hint?: string): Promise<SopDraft> => ipcRenderer.invoke('sop:summarize', convId, hint),
+    cancel: (): Promise<void> => ipcRenderer.invoke('sop:cancel'),
+    recheck: (id: string, edit: SopDraftEdit): Promise<SopDraft> => ipcRenderer.invoke('sop:recheck', id, edit),
+    /** Saves only when every item passes; replaceId overwrites that SOP's file. */
+    save: (id: string, edit: SopDraftEdit, replaceId?: string): Promise<SopEntry> => ipcRenderer.invoke('sop:save', id, edit, replaceId),
+    library: (): Promise<SopLibraryInfo> => ipcRenderer.invoke('sop:library'),
+    read: (id: string): Promise<string | null> => ipcRenderer.invoke('sop:read', id),
+    remove: (id: string): Promise<SopLibraryInfo> => ipcRenderer.invoke('sop:remove', id),
+    match: (text: string): Promise<SopMatch[]> => ipcRenderer.invoke('sop:match', text),
+    similar: (convId: string): Promise<SopSimilar | null> => ipcRenderer.invoke('sop:similar', convId),
+    /** Opens a SOP file, or the folder when no id is given. */
+    open: (id?: string): Promise<boolean> => ipcRenderer.invoke('sop:open', id),
+    pickDir: (): Promise<SopLibraryInfo> => ipcRenderer.invoke('sop:pickDir'),
+    addToKnowledge: (): Promise<SopLibraryInfo> => ipcRenderer.invoke('sop:addToKnowledge')
   },
   permissions: {
     check: (): Promise<PermissionStatus> => ipcRenderer.invoke('permissions:check'),

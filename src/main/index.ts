@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, globalShortcut, session, systemPreferences } from 'electron'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import type {
   Attachment,
   BrowserCommand,
@@ -21,6 +21,7 @@ import type {
   PermissionStatus,
   PluginInput,
   SettingsUpdate,
+  SopLibraryInfo,
   ToolPolicy,
   VoiceSettings,
   VoiceState
@@ -47,6 +48,10 @@ import { KnowledgeBase } from './knowledge/base'
 import { GroundedMetrics } from './grounded/metrics'
 import { GroundedService, InsertBlocked } from './grounded/service'
 import { DeckService } from './deck/service'
+import { WorkLog, deckSnapshot, draftSnapshot, type WorkEvent } from './sop/worklog'
+import { SopLibrary } from './sop/library'
+import { SopService, type SopDraftEdit } from './sop/service'
+import { readJSON, writeJSON } from './util/files'
 
 // Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
 app.userAgentFallback = app.userAgentFallback
@@ -274,12 +279,31 @@ const deck = new DeckService({
       () => false
     )
   },
-  provider: () => makeProvider()
+  provider: () => makeProvider(),
+  recipes: () => sopLibrary.recipes()
 })
 /** Only files the user picked in a dialog, or that Wren wrote, can be read or opened. */
 const deckPicked = new Set<string>()
 const deckWritten = new Set<string>()
 let deckRun: AbortController | null = null
+
+// ---- 总结成 SOP: one conversation's record -> a SOP that cites it -> saved as Markdown on confirm. ----
+const worklog = new WorkLog({
+  read: () => readJSON<Record<string, WorkEvent[]>>(join(userData, 'sop-worklog.json')),
+  write: (d) => writeJSON(join(userData, 'sop-worklog.json'), d)
+})
+const sopConfigFile = join(userData, 'sop.json')
+let sopDir = join(app.getPath('documents'), 'Wren', 'SOP')
+const sopLibrary = new SopLibrary(() => sopDir)
+const sop = new SopService({
+  provider: () => makeProvider(),
+  worklog,
+  library: sopLibrary,
+  conversations: { get: (id) => store.getConversation(id), list: () => store.listConversations() }
+})
+/** The conversation open in the main window; PPT updates and drafts made now count as its work. */
+let activeConvId: string | null = null
+let sopRun: AbortController | null = null
 
 plugins.on('changed', () => send('plugins:changed', plugins.list()))
 
@@ -505,6 +529,7 @@ function registerIpc(): void {
   )
   ipcMain.handle('conv:delete', (_e, id: string) => {
     runner.stop(id)
+    worklog.forget(id)
     return store.deleteConversation(id)
   })
   ipcMain.handle('conv:setComputerUse', (_e, id: string, on: boolean) => editConv(id, (c) => (c.computerUse = !!on)))
@@ -623,13 +648,19 @@ function registerIpc(): void {
     const ctrl = new AbortController()
     deckRun = ctrl
     try {
-      return await deck.analyze(req, ctrl.signal)
+      const a = await deck.analyze(req, ctrl.signal)
+      worklog.record(activeConvId, { kind: 'deck', key: a.id, at: Date.now(), deck: deckSnapshot(a) })
+      return a
     } finally {
       if (deckRun === ctrl) deckRun = null
     }
   })
   ipcMain.handle('deck:cancel', () => deckRun?.abort())
-  ipcMain.handle('deck:edit', (_e, id: string, edit: DeckEdit) => deck.edit(id, edit))
+  ipcMain.handle('deck:edit', async (_e, id: string, edit: DeckEdit) => {
+    const a = await deck.edit(id, edit)
+    worklog.record(worklog.owner(id) ?? activeConvId, { kind: 'deck', key: a.id, at: Date.now(), deck: deckSnapshot(a) })
+    return a
+  })
   ipcMain.handle('deck:write', async (_e, id: string, saveAs?: boolean) => {
     let out = await deck.defaultOutput(id)
     if (saveAs) {
@@ -643,6 +674,8 @@ function registerIpc(): void {
     }
     const res = await deck.write(id, out)
     deckWritten.add(res.path)
+    const a = deck.get(id)
+    if (a) worklog.record(worklog.owner(id) ?? activeConvId, { kind: 'deck', key: id, at: Date.now(), deck: deckSnapshot(a, res) })
     return res
   })
   ipcMain.handle('deck:open', async (_e, path: string, reveal?: boolean) => {
@@ -676,7 +709,10 @@ function registerIpc(): void {
     const ctrl = new AbortController()
     groundedRuns.set(key, ctrl)
     try {
-      return await grounded.generate(req ?? {}, ctrl.signal)
+      const d = await grounded.generate(req ?? {}, ctrl.signal)
+      const conv = (req?.fromDraftId && worklog.owner(req.fromDraftId)) || activeConvId
+      worklog.record(conv, { kind: 'draft', key: d.id, at: Date.now(), draft: draftSnapshot(d, req) })
+      return d
     } finally {
       if (groundedRuns.get(key) === ctrl) groundedRuns.delete(key)
     }
@@ -686,7 +722,11 @@ function registerIpc(): void {
   ipcMain.handle('grounded:check', (_e, id: string) => grounded.check(id))
   ipcMain.handle('grounded:insert', async (_e, id: string, text: string, opts?: GroundedInsertOptions) => {
     try {
-      return { ok: true, check: await grounded.insert(id, String(text), opts ?? {}) }
+      const check = await grounded.insert(id, String(text), opts ?? {})
+      worklog.patch(worklog.owner(id), id, (ev) => {
+        if (ev.kind === 'draft') ev.draft.inserted = String(text)
+      })
+      return { ok: true, check }
     } catch (err) {
       if (err instanceof InsertBlocked) return { ok: false, check: err.check }
       throw err
@@ -701,6 +741,67 @@ function registerIpc(): void {
     // Only files from the folders the user approved, as listed in the draft.
     if (!src.file || !knowledge.list().some((f) => src.file!.startsWith(f.path))) return false
     return (await shell.openPath(src.file)) === ''
+  })
+
+  // ---- 总结成 SOP ----
+  ipcMain.handle('sop:setActive', (_e, id: string | null) => {
+    activeConvId = typeof id === 'string' && id ? id : null
+  })
+  ipcMain.handle('sop:summarize', async (_e, convId: string, hint?: string) => {
+    sopRun?.abort()
+    const ctrl = new AbortController()
+    sopRun = ctrl
+    try {
+      return await sop.summarize(String(convId), String(hint ?? ''), ctrl.signal)
+    } finally {
+      if (sopRun === ctrl) sopRun = null
+    }
+  })
+  ipcMain.handle('sop:cancel', () => sopRun?.abort())
+  ipcMain.handle('sop:recheck', (_e, id: string, edit: SopDraftEdit) => sop.recheck(id, edit))
+  ipcMain.handle('sop:save', (_e, id: string, edit: SopDraftEdit, replaceId?: string) => sop.save(id, edit, replaceId))
+  const sopInfo = async (): Promise<SopLibraryInfo> => ({
+    dir: sopDir,
+    entries: await sopLibrary.list(),
+    inKnowledge: knowledge.list().some((f) => resolve(f.path) === resolve(sopDir))
+  })
+  ipcMain.handle('sop:library', () => {
+    sopLibrary.invalidate()
+    return sopInfo()
+  })
+  ipcMain.handle('sop:read', async (_e, id: string) => (await sopLibrary.read(String(id)))?.text ?? null)
+  ipcMain.handle('sop:remove', async (_e, id: string) => {
+    await sopLibrary.remove(String(id))
+    return sopInfo()
+  })
+  ipcMain.handle('sop:match', (_e, text: string) => sopLibrary.match(String(text ?? '').slice(0, 2000)))
+  ipcMain.handle('sop:similar', (_e, convId: string) => sop.similar(String(convId)))
+  ipcMain.handle('sop:open', async (_e, id?: string) => {
+    if (!id) {
+      await mkdir(sopDir, { recursive: true })
+      return (await shell.openPath(sopDir)) === ''
+    }
+    const e = (await sopLibrary.list()).find((x) => x.id === id)
+    if (!e) return false
+    return (await shell.openPath(e.file)) === ''
+  })
+  ipcMain.handle('sop:pickDir', async () => {
+    const r = await dialog.showOpenDialog(mainWindow!, {
+      title: '选一个文件夹存放 SOP',
+      buttonLabel: '存在这里',
+      defaultPath: sopDir,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (r.canceled || !r.filePaths[0]) return sopInfo()
+    sopDir = r.filePaths[0]
+    sopLibrary.invalidate()
+    await writeJSON(sopConfigFile, { dir: sopDir })
+    return sopInfo()
+  })
+  ipcMain.handle('sop:addToKnowledge', async () => {
+    await mkdir(sopDir, { recursive: true })
+    if (!knowledge.list().some((f) => resolve(f.path) === resolve(sopDir))) await knowledge.add(sopDir)
+    return sopInfo()
   })
 
   ipcMain.handle('permissions:check', () => permissionStatus())
@@ -740,7 +841,9 @@ async function fileAttachment(path: string): Promise<Attachment> {
 
 app.whenReady().then(async () => {
   await store.init()
-  await Promise.all([history.init(), im.init(), knowledge.init(), groundedMetrics.init()])
+  await Promise.all([history.init(), im.init(), knowledge.init(), groundedMetrics.init(), worklog.init()])
+  const sopCfg = await readJSON<{ dir?: string }>(sopConfigFile)
+  if (sopCfg?.dir) sopDir = sopCfg.dir
   void plugins.init().catch((err) => console.error('plugins init failed', err))
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

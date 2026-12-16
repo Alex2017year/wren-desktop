@@ -369,7 +369,7 @@ export interface BrowserHistoryEntry {
   lastVisit: number
 }
 
-export type PanelTabKind = 'new' | 'web' | 'im' | 'deck'
+export type PanelTabKind = 'new' | 'web' | 'im' | 'deck' | 'sop'
 
 export interface BrowserTabInfo {
   id: string
@@ -591,7 +591,7 @@ export interface DeckSlot {
   context: string
   oldText: string
   formula: string | null
-  formulaFrom: 'auto' | 'model' | 'user' | 'text' | null
+  formulaFrom: 'auto' | 'model' | 'user' | 'text' | 'sop' | null
   why: string
   newText: string | null
   newValue: number | null
@@ -620,6 +620,8 @@ export interface DeckAnalysis {
   changed: number
   usedModel: boolean
   ms: number
+  /** Formulas taken from a saved SOP for this slide, if one matched. */
+  sop?: { title: string; applied: number }
 }
 
 export interface DeckRequest {
@@ -644,4 +646,98 @@ export interface DeckWriteResult {
   verified: number
   mismatches: string[]
   untouchedSlides: boolean
+}
+
+// ---- 总结成 SOP ----
+
+/** One numbered item of a task's record, the only thing a SOP may cite. */
+export interface SopRecordItem {
+  /** R1, R2, ... */
+  id: string
+  kind: 'user' | 'assistant' | 'tool' | 'deck' | 'draft' | 'edit'
+  /** Short label for the card: who and when, or which tool. */
+  label: string
+  text: string
+}
+
+export interface SopItem {
+  id: string
+  text: string
+  /** Record ids this item came from. */
+  refs: string[]
+  /** ok: cites the record and its numbers are there; unsupported: no valid source or a number not in it. */
+  status: 'ok' | 'unsupported'
+  issues: string[]
+  /** Written or rewritten by the user, so it needs no source. */
+  mine?: boolean
+}
+
+export type SopSection = 'inputs' | 'steps' | 'checks' | 'pitfalls'
+
+/** Formulas the user settled for one slide, so the next update recomputes in one click. */
+export interface SopDeckRecipe {
+  slideTitle: string
+  pptxName: string
+  formulas: { label: string; formula: string }[]
+  kept: string[]
+}
+
+export interface SopDraft {
+  id: string
+  convId: string
+  convTitle: string
+  title: string
+  goal: string
+  triggers: string[]
+  inputs: SopItem[]
+  steps: SopItem[]
+  checks: SopItem[]
+  pitfalls: SopItem[]
+  record: SopRecordItem[]
+  deck: SopDeckRecipe[]
+  gate: { ok: boolean; issues: string[] }
+  createdAt: number
+  ms: number
+}
+
+export interface SopEntry {
+  id: string
+  title: string
+  goal: string
+  triggers: string[]
+  file: string
+  name: string
+  updatedAt: number
+  steps: number
+  deck: SopDeckRecipe[]
+}
+
+export interface SopMatch {
+  entry: SopEntry
+  score: number
+}
+
+export interface SopLibraryInfo {
+  dir: string
+  entries: SopEntry[]
+  /** Whether the folder is also a knowledge source. */
+  inKnowledge: boolean
+}
+
+/** A past conversation like this one, when no saved SOP covers it yet. */
+export interface SopSimilar {
+  convId: string
+  title: string
+}
+
+/** What the renderer may change in a draft. The record itself always comes from the main process. */
+export interface SopDraftEdit {
+  title: string
+  goal: string
+  triggers: string[]
+  inputs: SopItem[]
+  steps: SopItem[]
+  checks: SopItem[]
+  pitfalls: SopItem[]
+  deck: SopDeckRecipe[]
 }

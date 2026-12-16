@@ -9,7 +9,8 @@ import type {
   DeckPeriod,
   DeckRequest,
   DeckSlot,
-  DeckWriteResult
+  DeckWriteResult,
+  SopDeckRecipe
 } from '../../shared/types'
 import { addDays, dayDiff, defaultPeriod, normDate, readDataFile, type DataTable } from './data'
 import { formatValue, parseFormat, parseValue, withGrouping } from './format'
@@ -26,6 +27,14 @@ export interface DeckFs {
 export interface DeckDeps {
   fs: DeckFs
   provider?: () => Provider
+  /** Formulas saved in SOPs, newest first. The first one for this slide is used before the rules. */
+  recipes?: () => Promise<{ title: string; recipe: SopDeckRecipe }[]>
+}
+
+/** Slide titles compare without spaces, punctuation or case. */
+export function sameTitle(a: string, b: string): boolean {
+  const n = (x: string): string => x.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
+  return !!n(a) && n(a) === n(b)
 }
 
 interface SlotState {
@@ -51,6 +60,7 @@ interface Session {
   started: number
   ms: number
   modelNote: string | null
+  sop?: { title: string; applied: number }
   last?: DeckAnalysis
 }
 
@@ -200,20 +210,44 @@ export class DeckService {
       ms: 0,
       modelNote: null
     }
+    const saved = this.deps.recipes ? (await this.deps.recipes().catch(() => [])).find((r) => sameTitle(r.recipe.slideTitle, slide.title)) : undefined
+    let applied = 0
     for (const t of tokens) {
       if (t.kind === 'period') {
         s.state.set(t.id, { formula: null, formulaFrom: null, why: '', kept: false, text: null, accepted: false })
         continue
       }
+      const fromSop = saved ? this.fromRecipe(saved, t, tables) : null
+      if (fromSop) {
+        s.state.set(t.id, fromSop)
+        applied++
+        continue
+      }
       const g = guessFormula(t, tables)
       s.state.set(t.id, { formula: g.formula, formulaFrom: g.formula ? 'auto' : null, why: g.why, kept: false, text: null, accepted: false })
     }
+    if (saved && applied) s.sop = { title: saved.title, applied }
     const unmapped = tokens.filter((t) => t.kind === 'number' && !s.state.get(t.id)?.formula)
     if (unmapped.length && this.deps.provider) await this.askModel(s, unmapped, signal)
     s.ms = Date.now() - started
     this.sessions.set(s.id, s)
     if (this.sessions.size > 20) this.sessions.delete(this.sessions.keys().next().value!)
     return this.compute(s)
+  }
+
+  /** A slot's state from a saved SOP, when its label is there and the formula's columns exist in this data. */
+  private fromRecipe(saved: { title: string; recipe: SopDeckRecipe }, t: FoundToken, tables: DataTable[]): SlotState | null {
+    if (t.kind !== 'number') return null
+    if (saved.recipe.kept.includes(t.label)) return { formula: null, formulaFrom: null, why: `按 SOP「${saved.title}」保留原值`, kept: true, text: null, accepted: false }
+    const f = saved.recipe.formulas.find((x) => x.label === t.label)
+    if (!f) return null
+    try {
+      const cols = columnsOf(parseFormula(f.formula))
+      if (!cols.length || cols.some((c) => !findColumn(tables, c))) return null
+    } catch {
+      return null
+    }
+    return { formula: f.formula, formulaFrom: 'sop', why: `按 SOP「${saved.title}」`, kept: false, text: null, accepted: false }
   }
 
   /** Ask the model to map the numbers the rules couldn't; Wren still computes every value itself. */
@@ -505,7 +539,8 @@ export class DeckService {
       ok: !issues.some((i) => i.level === 'block'),
       changed: slots.filter((x) => x.status === 'changed').length,
       usedModel: s.usedModel,
-      ms: s.ms
+      ms: s.ms,
+      ...(s.sop ? { sop: s.sop } : {})
     }
     s.last = analysis
     return analysis

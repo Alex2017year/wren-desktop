@@ -1,9 +1,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { WebviewTag } from 'electron'
-import type { Attachment, BrowserHistoryEntry, BrowserTabInfo, ImExtension, ImSnapshot, ImSuggestions, ImTabState } from '@shared/types'
+import type { Attachment, BrowserHistoryEntry, BrowserTabInfo, ImExtension, ImSnapshot, ImSuggestions, ImTabState, SopEntry } from '@shared/types'
 import { uid } from '../util'
 import { GroundedPanel } from './GroundedPanel'
 import { DeckPanel } from './DeckPanel'
+import { SopPanel } from './SopPanel'
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -24,7 +25,7 @@ import {
 
 interface Tab {
   id: string
-  kind: 'new' | 'web' | 'im' | 'deck'
+  kind: 'new' | 'web' | 'im' | 'deck' | 'sop'
   /** First URL; later navigation happens inside the webview. */
   src: string
   url: string
@@ -38,6 +39,8 @@ export interface RightPanelHandle {
   openUrl: (url: string, newTab?: boolean) => string
   focusTab: (id: string) => void
   openDeck: () => void
+  /** Opens the SOP page; with summarize, starts a summary of the open conversation. */
+  openSop: (summarize?: boolean) => void
 }
 
 const NEW_TAB = (): Tab => ({ id: uid(), kind: 'new', src: '', url: '', title: '新标签页' })
@@ -68,8 +71,11 @@ export const RightPanel = forwardRef<
     onUseChat: (tabId: string) => void
     onManageIm: () => void
     onActiveImTab: (tabId: string | null) => void
+    conv: { id: string; title: string } | null
+    onUseSop: (entry: SopEntry, text: string) => void
   }
 >(function RightPanel(props, ref) {
+  const [sopRequest, setSopRequest] = useState(0)
   const [tabs, setTabs] = useState<Tab[]>(() => [NEW_TAB()])
   const [active, setActive] = useState<string>(() => tabs[0].id)
   const tabsRef = useRef(tabs)
@@ -106,6 +112,17 @@ export const RightPanel = forwardRef<
     setActive(t.id)
   }, [])
 
+  const openSop = useCallback((summarize = false): void => {
+    if (summarize) setSopRequest((n) => n + 1)
+    const existing = tabsRef.current.find((t) => t.kind === 'sop')
+    if (existing) return setActive(existing.id)
+    const cur = tabsRef.current.find((t) => t.id === activeRef.current)
+    const t: Tab = { id: cur?.kind === 'new' ? cur.id : uid(), kind: 'sop', src: '', url: '', title: 'SOP' }
+    if (cur?.kind === 'new') setTabs((ts) => ts.map((x) => (x.id === cur.id ? t : x)))
+    else setTabs((ts) => [...ts, t])
+    setActive(t.id)
+  }, [])
+
   const openIm = useCallback(
     (ext: ImExtension) => {
       props.onRequestOpen()
@@ -133,8 +150,14 @@ export const RightPanel = forwardRef<
 
   useImperativeHandle(
     ref,
-    () => ({ openIm, openUrl, openDeck: () => (props.onRequestOpen(), openDeck()), focusTab: (id) => tabsRef.current.some((t) => t.id === id) && (props.onRequestOpen(), setActive(id)) }),
-    [openIm, openUrl, openDeck, props]
+    () => ({
+      openIm,
+      openUrl,
+      openDeck: () => (props.onRequestOpen(), openDeck()),
+      openSop: (summarize) => (props.onRequestOpen(), openSop(summarize)),
+      focusTab: (id) => tabsRef.current.some((t) => t.id === id) && (props.onRequestOpen(), setActive(id))
+    }),
+    [openIm, openUrl, openDeck, openSop, props]
   )
 
   // Commands from the agent's browser tools.
@@ -197,6 +220,8 @@ export const RightPanel = forwardRef<
                   <IconPlus size={13} />
                 ) : t.kind === 'deck' ? (
                   <IconPage size={13} />
+                ) : t.kind === 'sop' ? (
+                  <IconSparkle size={13} />
                 ) : (
                   <IconGlobe size={13} />
                 )}
@@ -248,12 +273,19 @@ export const RightPanel = forwardRef<
                 onOpenIm={openIm}
                 onManageIm={props.onManageIm}
                 onOpenDeck={openDeck}
+                onOpenSop={() => openSop(false)}
               />
             )
           if (t.kind === 'deck')
             return (
               <div key={t.id} className={`panel-page ${isActive ? '' : 'hidden'}`}>
-                <DeckPanel />
+                <DeckPanel onSummarize={props.conv ? () => openSop(true) : undefined} />
+              </div>
+            )
+          if (t.kind === 'sop')
+            return (
+              <div key={t.id} className={`panel-page ${isActive ? '' : 'hidden'}`}>
+                <SopPanel conv={props.conv} request={sopRequest} onUse={props.onUseSop} />
               </div>
             )
           if (t.kind === 'web') return <WebTab key={t.id} tab={t} hidden={!isActive} onUpdate={(p) => update(t.id, p)} onAttach={props.onAttach} />
@@ -290,6 +322,7 @@ function NewTabPage(props: {
   onOpenIm: (e: ImExtension) => void
   onManageIm: () => void
   onOpenDeck: () => void
+  onOpenSop: () => void
 }): React.JSX.Element {
   const [q, setQ] = useState('')
   const [recent, setRecent] = useState<BrowserHistoryEntry[]>([])
@@ -394,6 +427,15 @@ function NewTabPage(props: {
             <span className="rec-text">
               <span>更新 PPT 指标页</span>
               <span className="muted">按数据重算一页 PPT 的数字，标出处、做校验，另存成新文件</span>
+            </span>
+          </button>
+          <button className="rec" onClick={props.onOpenSop}>
+            <span className="rec-icon">
+              <IconSparkle size={16} />
+            </span>
+            <span className="rec-text">
+              <span>我的 SOP</span>
+              <span className="muted">把做完的事总结成步骤，下次照着做</span>
             </span>
           </button>
           {recent.length === 0 && (

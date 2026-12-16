@@ -13,7 +13,7 @@ const STATUS: Record<DeckSlot['status'], string> = {
   unmapped: '没对上数据',
   error: '出错'
 }
-const FROM: Record<NonNullable<DeckSlot['formulaFrom']>, string> = { auto: '按规则', model: '模型对应', user: '你写的', text: '手填' }
+const FROM: Record<NonNullable<DeckSlot['formulaFrom']>, string> = { auto: '按规则', model: '模型对应', user: '你写的', text: '手填', sop: '按 SOP' }
 const FN: Record<string, string> = { sum: '合计', avg: '日均', min: '最小', max: '最大', first: '首日', last: '末日', count: '天数' }
 
 function fmtNum(v: number): string {
@@ -25,7 +25,7 @@ function fmtNum(v: number): string {
  * 更新 PPT 指标页: recompute the numbers on one slide from the data, show where each new number
  * comes from and what the checks found, then save a new editable .pptx beside the original.
  */
-export function DeckPanel(): React.JSX.Element {
+export function DeckPanel(props: { onSummarize?: () => void } = {}): React.JSX.Element {
   const [pptx, setPptx] = useState<string | null>(null)
   const [data, setData] = useState<string[]>([])
   const [slide, setSlide] = useState('变现效率')
@@ -137,6 +137,11 @@ export function DeckPanel(): React.JSX.Element {
                 {a.pptxName} · 第 {a.slideIndex} 页 · {a.slots.length} 处数字和文字
               </span>
             </div>
+            {a.sop && (
+              <div className="g-banner ok">
+                按 SOP「{a.sop.title}」套用了 {a.sop.applied} 个公式，数字按新数据重算。不对的地方可以照常改。
+              </div>
+            )}
 
             <div className="g-section">
               <div className="g-h">统计周期</div>
@@ -248,6 +253,11 @@ export function DeckPanel(): React.JSX.Element {
                   <button className="btn small" onClick={() => void window.wren.deck.open(saved.path, true)}>
                     在文件夹中显示
                   </button>
+                  {props.onSummarize && (
+                    <button className="btn small" title="把这次的公式和你的修改存成 SOP，下次一键重算" onClick={props.onSummarize}>
+                      总结成 SOP
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (

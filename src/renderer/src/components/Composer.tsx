@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Attachment, Effort, ImSnapshot, Part, PluginView, Settings, SettingsUpdate } from '@shared/types'
+import type { Attachment, Effort, ImSnapshot, Part, PluginView, Settings, SettingsUpdate, SopEntry, SopMatch } from '@shared/types'
 import { AttachmentChip } from './MessageList'
 import { fileToImage, uid } from '../util'
 import {
@@ -13,6 +13,7 @@ import {
   IconPaperclip,
   IconPlug,
   IconPlus,
+  IconSparkle,
   IconStop,
   IconTarget,
   IconX
@@ -81,8 +82,12 @@ export function Composer(props: {
   onSend: (parts: Part[]) => void
   onStop: () => void
   focusKey?: unknown
+  /** A saved SOP the user chose from the hint above the box. */
+  onUseSop?: (entry: SopEntry, text: string) => void
 }): React.JSX.Element {
   const [text, setText] = useState('')
+  const [sopHint, setSopHint] = useState<SopMatch | null>(null)
+  const [sopOff, setSopOff] = useState<string | null>(null)
   const [menu, setMenu] = useState<'' | 'plus' | 'model' | 'plugins'>('')
   const composing = useRef(false)
   const ta = useRef<HTMLTextAreaElement>(null)
@@ -102,6 +107,23 @@ export function Composer(props: {
     window.addEventListener('wren:prefill', h)
     return () => window.removeEventListener('wren:prefill', h)
   }, [])
+
+  // A saved SOP whose title or trigger words are in what's being typed: offer it, never attach by itself.
+  const hasSop = attachments.some((a) => a.kind === 'file' && a.id.startsWith('sop-'))
+  useEffect(() => {
+    if (!props.onUseSop || hasSop || text.trim().length < 4) {
+      setSopHint(null)
+      return
+    }
+    let live = true
+    const t = setTimeout(() => {
+      void window.wren.sop.match(text).then((m) => live && setSopHint(m[0] && m[0].entry.id !== sopOff ? m[0] : null))
+    }, 350)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [text, hasSop, sopOff, props.onUseSop])
 
   const send = (): void => {
     if (props.running) return
@@ -152,8 +174,27 @@ export function Composer(props: {
 
   return (
     <div className={`composer ${props.big ? 'big' : ''}`} ref={menuRef}>
-      {(attachments.length > 0 || (props.imChat && !imOff)) && (
+      {(attachments.length > 0 || (props.imChat && !imOff) || sopHint) && (
         <div className="composer-chips">
+          {sopHint && (
+            <span className="chip sop-chip">
+              <button
+                className="sop-chip-use"
+                title={sopHint.entry.goal || '附上这份 SOP，按它的步骤和检查来做'}
+                onClick={async () => {
+                  const t = await window.wren.sop.read(sopHint.entry.id)
+                  if (t) props.onUseSop?.(sopHint.entry, t)
+                  setSopHint(null)
+                }}
+              >
+                <IconSparkle size={13} />
+                <span className="chip-label">按 SOP 做：{sopHint.entry.title}</span>
+              </button>
+              <button className="sop-chip-x" title="这次不用" onClick={() => (setSopOff(sopHint.entry.id), setSopHint(null))}>
+                <IconX size={12} />
+              </button>
+            </span>
+          )}
           {props.imChat && !imOff && (
             <button
               className={`chip im-chip ${props.imContext ? 'on' : 'off'}`}
