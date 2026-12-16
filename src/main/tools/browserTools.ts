@@ -163,7 +163,7 @@ export function browserTools(browser: BrowserController): ToolSpec[] {
           return text(tab.kind === 'web' ? `Switched to ${i.tab_id}.\n\n${await snapshotText()}` : `Switched to ${i.tab_id}.`)
         }
         const lines = browser.panelTabs.map(
-          (t) => `${t.id}${t.active ? ' (active)' : ''} [${t.kind === 'im' ? 'IM' : t.kind === 'new' ? 'new tab' : 'web'}] ${t.title || '(untitled)'} ${t.url}`
+          (t) => `${t.id}${t.active ? ' (active)' : ''} [${t.kind === 'im' ? 'IM' : t.kind === 'new' ? 'new tab' : t.kind === 'deck' ? 'PPT update' : 'web'}] ${t.title || '(untitled)'} ${t.url}`
         )
         return text(lines.join('\n') || 'No tabs open.')
       }

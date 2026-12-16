@@ -12,6 +12,8 @@ import type {
   ConvMode,
   GroundedInsertOptions,
   GroundedRequest,
+  DeckEdit,
+  DeckRequest,
   ImExtensionInput,
   ImSnapshot,
   ImSuggestions,
@@ -44,6 +46,7 @@ import { VoiceController } from './voice/controller'
 import { KnowledgeBase } from './knowledge/base'
 import { GroundedMetrics } from './grounded/metrics'
 import { GroundedService, InsertBlocked } from './grounded/service'
+import { DeckService } from './deck/service'
 
 // Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
 app.userAgentFallback = app.userAgentFallback
@@ -260,6 +263,23 @@ const grounded = new GroundedService({
 })
 knowledge.on('changed', (l) => send('knowledge:changed', l))
 const groundedRuns = new Map<string, AbortController>()
+
+// ---- 更新 PPT 指标页: deck + data -> new numbers with sources -> checks -> a new .pptx. Never overwrites. ----
+const deck = new DeckService({
+  fs: {
+    read: (p) => readFile(p),
+    write: (p, d) => writeFile(p, d),
+    exists: (p) => stat(p).then(
+      () => true,
+      () => false
+    )
+  },
+  provider: () => makeProvider()
+})
+/** Only files the user picked in a dialog, or that Wren wrote, can be read or opened. */
+const deckPicked = new Set<string>()
+const deckWritten = new Set<string>()
+let deckRun: AbortController | null = null
 
 plugins.on('changed', () => send('plugins:changed', plugins.list()))
 
@@ -571,6 +591,67 @@ function registerIpc(): void {
     const snap = await im.snapshot(tabId)
     if (snap) void runSuggest(snap)
     return !!snap
+  })
+
+  // ---- 更新 PPT 指标页 ----
+  ipcMain.handle('deck:pickPptx', async () => {
+    const r = await dialog.showOpenDialog(mainWindow!, {
+      title: '选要更新的 PPT',
+      buttonLabel: '选这份',
+      properties: ['openFile'],
+      filters: [{ name: 'PowerPoint', extensions: ['pptx'] }]
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    deckPicked.add(r.filePaths[0])
+    return r.filePaths[0]
+  })
+  ipcMain.handle('deck:pickData', async () => {
+    const r = await dialog.showOpenDialog(mainWindow!, {
+      title: '选输入数据',
+      buttonLabel: '用这些数据',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '数据', extensions: ['csv', 'tsv', 'xlsx'] }]
+    })
+    if (r.canceled) return []
+    for (const p of r.filePaths) deckPicked.add(p)
+    return r.filePaths
+  })
+  ipcMain.handle('deck:analyze', async (_e, req: DeckRequest) => {
+    const paths = [req?.pptx, ...(req?.data ?? [])]
+    if (paths.some((p) => !p || !deckPicked.has(p))) throw new Error('只能读你在对话框里选的文件')
+    deckRun?.abort()
+    const ctrl = new AbortController()
+    deckRun = ctrl
+    try {
+      return await deck.analyze(req, ctrl.signal)
+    } finally {
+      if (deckRun === ctrl) deckRun = null
+    }
+  })
+  ipcMain.handle('deck:cancel', () => deckRun?.abort())
+  ipcMain.handle('deck:edit', (_e, id: string, edit: DeckEdit) => deck.edit(id, edit))
+  ipcMain.handle('deck:write', async (_e, id: string, saveAs?: boolean) => {
+    let out = await deck.defaultOutput(id)
+    if (saveAs) {
+      const r = await dialog.showSaveDialog(mainWindow!, {
+        title: '另存为新的 PPT',
+        defaultPath: out,
+        filters: [{ name: 'PowerPoint', extensions: ['pptx'] }]
+      })
+      if (r.canceled || !r.filePath) return null
+      out = r.filePath
+    }
+    const res = await deck.write(id, out)
+    deckWritten.add(res.path)
+    return res
+  })
+  ipcMain.handle('deck:open', async (_e, path: string, reveal?: boolean) => {
+    if (!deckWritten.has(path) && !deckPicked.has(path)) return false
+    if (reveal) {
+      shell.showItemInFolder(path)
+      return true
+    }
+    return (await shell.openPath(path)) === ''
   })
 
   // ---- knowledge sources ----

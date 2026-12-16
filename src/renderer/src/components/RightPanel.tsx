@@ -3,6 +3,7 @@ import type { WebviewTag } from 'electron'
 import type { Attachment, BrowserHistoryEntry, BrowserTabInfo, ImExtension, ImSnapshot, ImSuggestions, ImTabState } from '@shared/types'
 import { uid } from '../util'
 import { GroundedPanel } from './GroundedPanel'
+import { DeckPanel } from './DeckPanel'
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -23,7 +24,7 @@ import {
 
 interface Tab {
   id: string
-  kind: 'new' | 'web' | 'im'
+  kind: 'new' | 'web' | 'im' | 'deck'
   /** First URL; later navigation happens inside the webview. */
   src: string
   url: string
@@ -36,6 +37,7 @@ export interface RightPanelHandle {
   openIm: (ext: ImExtension) => void
   openUrl: (url: string, newTab?: boolean) => string
   focusTab: (id: string) => void
+  openDeck: () => void
 }
 
 const NEW_TAB = (): Tab => ({ id: uid(), kind: 'new', src: '', url: '', title: '新标签页' })
@@ -94,6 +96,16 @@ export const RightPanel = forwardRef<
     [props, update]
   )
 
+  const openDeck = useCallback((): void => {
+    const existing = tabsRef.current.find((t) => t.kind === 'deck')
+    if (existing) return setActive(existing.id)
+    const cur = tabsRef.current.find((t) => t.id === activeRef.current)
+    const t: Tab = { id: cur?.kind === 'new' ? cur.id : uid(), kind: 'deck', src: '', url: '', title: '更新 PPT' }
+    if (cur?.kind === 'new') setTabs((ts) => ts.map((x) => (x.id === cur.id ? t : x)))
+    else setTabs((ts) => [...ts, t])
+    setActive(t.id)
+  }, [])
+
   const openIm = useCallback(
     (ext: ImExtension) => {
       props.onRequestOpen()
@@ -119,7 +131,11 @@ export const RightPanel = forwardRef<
     if (activeRef.current === id) setActive(next[Math.min(i, next.length - 1)].id)
   }, [])
 
-  useImperativeHandle(ref, () => ({ openIm, openUrl, focusTab: (id) => tabsRef.current.some((t) => t.id === id) && (props.onRequestOpen(), setActive(id)) }), [openIm, openUrl, props])
+  useImperativeHandle(
+    ref,
+    () => ({ openIm, openUrl, openDeck: () => (props.onRequestOpen(), openDeck()), focusTab: (id) => tabsRef.current.some((t) => t.id === id) && (props.onRequestOpen(), setActive(id)) }),
+    [openIm, openUrl, openDeck, props]
+  )
 
   // Commands from the agent's browser tools.
   useEffect(
@@ -179,6 +195,8 @@ export const RightPanel = forwardRef<
                   <img className="tab-favicon" src={t.favicon} />
                 ) : t.kind === 'new' ? (
                   <IconPlus size={13} />
+                ) : t.kind === 'deck' ? (
+                  <IconPage size={13} />
                 ) : (
                   <IconGlobe size={13} />
                 )}
@@ -229,7 +247,14 @@ export const RightPanel = forwardRef<
                 onOpen={(u) => openUrl(u)}
                 onOpenIm={openIm}
                 onManageIm={props.onManageIm}
+                onOpenDeck={openDeck}
               />
+            )
+          if (t.kind === 'deck')
+            return (
+              <div key={t.id} className={`panel-page ${isActive ? '' : 'hidden'}`}>
+                <DeckPanel />
+              </div>
             )
           if (t.kind === 'web') return <WebTab key={t.id} tab={t} hidden={!isActive} onUpdate={(p) => update(t.id, p)} onAttach={props.onAttach} />
           return (
@@ -264,6 +289,7 @@ function NewTabPage(props: {
   onOpen: (url: string) => void
   onOpenIm: (e: ImExtension) => void
   onManageIm: () => void
+  onOpenDeck: () => void
 }): React.JSX.Element {
   const [q, setQ] = useState('')
   const [recent, setRecent] = useState<BrowserHistoryEntry[]>([])
@@ -361,6 +387,15 @@ function NewTabPage(props: {
           <div className="newtab-head">
             <span>{recent.length ? '最近访问' : '推荐'}</span>
           </div>
+          <button className="rec" onClick={props.onOpenDeck}>
+            <span className="rec-icon">
+              <IconPage size={16} />
+            </span>
+            <span className="rec-text">
+              <span>更新 PPT 指标页</span>
+              <span className="muted">按数据重算一页 PPT 的数字，标出处、做校验，另存成新文件</span>
+            </span>
+          </button>
           {recent.length === 0 && (
             <button className="rec" onClick={() => ims[0] && props.onOpenIm(ims[0])} disabled={!ims[0]}>
               <span className="rec-icon">

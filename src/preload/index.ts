@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  DeckAnalysis,
+  DeckEdit,
+  DeckRequest,
+  DeckWriteResult,
   GroundedDraft,
   GroundedInsertOptions,
   GroundedMetricsSummary,
@@ -129,6 +133,17 @@ const api = {
       ipcRenderer.invoke('grounded:insert', id, text, opts),
     metrics: (): Promise<GroundedMetricsSummary> => ipcRenderer.invoke('grounded:metrics'),
     openSource: (id: string, sourceId: string): Promise<boolean> => ipcRenderer.invoke('grounded:openSource', id, sourceId)
+  },
+  deck: {
+    /** File pickers; Wren only reads files picked here. */
+    pickPptx: (): Promise<string | null> => ipcRenderer.invoke('deck:pickPptx'),
+    pickData: (): Promise<string[]> => ipcRenderer.invoke('deck:pickData'),
+    analyze: (req: DeckRequest): Promise<DeckAnalysis> => ipcRenderer.invoke('deck:analyze', req),
+    cancel: (): Promise<void> => ipcRenderer.invoke('deck:cancel'),
+    edit: (id: string, edit: DeckEdit): Promise<DeckAnalysis> => ipcRenderer.invoke('deck:edit', id, edit),
+    /** Saves a new file next to the original (or where the user picks); never over it. Null if cancelled. */
+    write: (id: string, saveAs?: boolean): Promise<DeckWriteResult | null> => ipcRenderer.invoke('deck:write', id, saveAs),
+    open: (path: string, reveal?: boolean): Promise<boolean> => ipcRenderer.invoke('deck:open', path, reveal)
   },
   permissions: {
     check: (): Promise<PermissionStatus> => ipcRenderer.invoke('permissions:check'),
