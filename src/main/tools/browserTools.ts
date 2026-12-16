@@ -59,7 +59,7 @@ export function browserTools(browser: BrowserController): ToolSpec[] {
       group: 'browser',
       description:
         'Type text into an input, textarea or contenteditable element. Replaces existing content unless clear=false. ' +
-        'Set submit=true to press Enter afterwards.',
+        'Set submit=true to press Enter afterwards (refused in fill-only mode).',
       schema: z.object({
         ref,
         text: z.string(),
@@ -166,6 +166,25 @@ export function browserTools(browser: BrowserController): ToolSpec[] {
           (t) => `${t.id}${t.active ? ' (active)' : ''} [${t.kind === 'im' ? 'IM' : t.kind === 'new' ? 'new tab' : 'web'}] ${t.title || '(untitled)'} ${t.url}`
         )
         return text(lines.join('\n') || 'No tabs open.')
+      }
+    }),
+    defineTool({
+      name: 'browser_filled_fields',
+      group: 'browser',
+      description:
+        'Fill-only mode: list the fields you filled on the current page with the values they hold now (they are ' +
+        'outlined for the user). Call it when you finish filling a form, then tell the user what you filled and ' +
+        'what you were unsure of. The user reviews and submits.',
+      schema: z.object({}),
+      describe: () => '列出已填字段',
+      run: async () => {
+        if (!browser.fillOnly()) return text('Fill-only mode is off; nothing is tracked.')
+        const f = await browser.filledFields()
+        if (!f.fields.length) return text(`No fields filled on ${f.url}.`)
+        const lines = f.fields.map(
+          (x) => `- ${x.role} "${x.name}" [ref=${x.ref}]: ${x.value === null ? '(no longer on the page)' : `"${x.value}"`}`
+        )
+        return text(`Filled on ${f.title || f.url}:\n${lines.join('\n')}\nNothing was submitted.`)
       }
     }),
     defineTool({

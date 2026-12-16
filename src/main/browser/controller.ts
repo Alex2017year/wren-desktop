@@ -3,9 +3,13 @@ import type { Attachment, BrowserCommand, BrowserTabInfo, ImageData } from '@sha
 
 type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never
 import {
+  ACTIVE_SUBMIT_SCRIPT,
+  FILLED_FIELDS_SCRIPT,
   PICKER_SCRIPT,
   PICK_CANCEL_SCRIPT,
   focusRefScript,
+  markFilledScript,
+  submitReasonScript,
   pageTextScript,
   pointForRefScript,
   scrollScript,
@@ -21,6 +25,20 @@ export interface SnapshotResult {
   truncated: boolean
   scroll: { y: number; height: number; viewport: number }
 }
+
+export interface FilledFields {
+  url: string
+  title: string
+  fields: Array<{ ref: string; name: string; role: string; value: string | null }>
+}
+
+/** What the model is told when fill-only mode refuses a step. */
+export const FILL_ONLY_HINT =
+  'Fill-only mode is on: the user reviews and submits forms themselves. Leave this step to them, ' +
+  'call browser_filled_fields, and tell the user what you filled.'
+
+/** Roles whose click changes a value the user should review, like a form field. */
+const TOGGLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'])
 
 type ScriptError = { error: string }
 const isError = (v: unknown): v is ScriptError => !!v && typeof v === 'object' && 'error' in v
@@ -77,6 +95,11 @@ export class BrowserController {
   command: (cmd: DistributiveOmit<BrowserCommand, 'reqId'>) => Promise<unknown> = async () => {
     throw new Error('The browser panel is not available.')
   }
+  /**
+   * Fill-only mode (set by main/index.ts from settings): the agent may fill in fields, but clicks that
+   * submit, save or send, and Enter, are refused, and changed fields are outlined for the user to review.
+   */
+  fillOnly: () => boolean = () => false
   /** Called on every page load in a web tab (history). */
   onVisit: (v: { url: string; title: string; favicon?: string }) => void = () => {}
 
@@ -217,7 +240,7 @@ export class BrowserController {
   }
 
   async snapshot(offset = 0, maxChars = 24000): Promise<SnapshotResult> {
-    return this.exec<SnapshotResult>(snapshotScript({ offset, maxChars }))
+    return this.exec<SnapshotResult>(snapshotScript({ offset, maxChars, fillOnly: this.fillOnly() }))
   }
 
   async pageText(offset = 0, maxChars = 20000): Promise<{ url: string; title: string; text: string; total: number; truncated: boolean }> {
@@ -237,6 +260,13 @@ export class BrowserController {
   /** Real (trusted) mouse events, so pages behave as with a person clicking. */
   async click(ref: string, opts: { double?: boolean; button?: 'left' | 'right' } = {}): Promise<string> {
     const wc = await this.ensure()
+    let toggle = false
+    if (this.fillOnly()) {
+      const r = await this.exec<{ reason: string; role: string } | ScriptError>(submitReasonScript(ref))
+      if (isError(r)) throw new Error(r.error)
+      if (r.reason) throw new Error(`Did not click ${ref}: ${r.reason}. ${FILL_ONLY_HINT}`)
+      toggle = TOGGLE_ROLES.has(r.role)
+    }
     const { x, y, note } = await this.pointFor(ref)
     const button = opts.button ?? 'left'
     wc.sendInputEvent({ type: 'mouseMove', x, y })
@@ -247,6 +277,7 @@ export class BrowserController {
     }
     await new Promise((r) => setTimeout(r, 250))
     await this.waitForLoad(8000)
+    if (toggle) await this.markFilled(ref)
     return `Clicked ${ref}.${note}`
   }
 
@@ -270,6 +301,10 @@ export class BrowserController {
       await wc.executeJavaScript('0').catch(() => {})
     }
     if (value) await wc.insertText(value)
+    if (this.fillOnly()) {
+      await this.markFilled(ref)
+      return `Typed into ${ref}.${opts.submit ? ` Did not press Enter. ${FILL_ONLY_HINT}` : ''}`
+    }
     if (opts.submit) await this.pressKey('Enter')
     await this.waitForLoad(8000)
     return `Typed into ${ref}${opts.submit ? ' and pressed Enter' : ''}.`
@@ -278,6 +313,14 @@ export class BrowserController {
   async pressKey(combo: string): Promise<string> {
     const wc = await this.ensure()
     const { key, modifiers } = parseKeyCombo(combo)
+    if (this.fillOnly()) {
+      // Enter submits forms and sends messages; Space presses a focused button.
+      if (key === 'Enter') throw new Error(`Did not press ${combo}: Enter can submit or send. ${FILL_ONLY_HINT}`)
+      if (key === 'Space') {
+        const r = await this.exec<{ reason: string }>(ACTIVE_SUBMIT_SCRIPT)
+        if (r.reason) throw new Error(`Did not press ${combo}: the focused element ${r.reason}. ${FILL_ONLY_HINT}`)
+      }
+    }
     wc.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers })
     if (key.length === 1 || key === 'Enter' || key === 'Space') {
       wc.sendInputEvent({ type: 'char', keyCode: key === 'Enter' ? '\r' : key === 'Space' ? ' ' : key, modifiers })
@@ -290,7 +333,17 @@ export class BrowserController {
   async selectOption(ref: string, values: string[]): Promise<string> {
     const r = await this.exec<{ ok: true; selected: string[] } | ScriptError>(selectOptionScript(ref, values))
     if (isError(r)) throw new Error(r.error)
+    if (this.fillOnly()) await this.markFilled(ref)
     return `Selected ${r.selected.join(', ')}.`
+  }
+
+  private async markFilled(ref: string): Promise<void> {
+    await this.exec(markFilledScript(ref)).catch(() => {})
+  }
+
+  /** Fill-only mode: the fields the agent changed on the current page, as they read now. */
+  async filledFields(): Promise<FilledFields> {
+    return this.exec<FilledFields>(FILLED_FIELDS_SCRIPT)
   }
 
   async scroll(direction: 'up' | 'down' | 'left' | 'right', amount: number, ref?: string): Promise<string> {

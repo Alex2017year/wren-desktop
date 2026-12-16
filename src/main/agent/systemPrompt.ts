@@ -5,6 +5,8 @@ export interface SystemPromptOptions {
   /** 'chat' = no tools at all. */
   mode?: 'chat' | 'work'
   browser?: boolean
+  /** Browser fill-only mode: the agent fills in forms, the user submits. */
+  browserFillOnly?: boolean
   im?: boolean
   /** One line per connected plugin: "name: what it offers". */
   plugins?: string[]
@@ -51,6 +53,15 @@ export function systemPrompt(opts: SystemPromptOptions): string {
       'The user can attach page elements, whole pages, app trees, files or images to a message. Attached',
       'elements carry a ref you can use with the browser tools while that page is still open.'
     )
+    if (opts.browserFillOnly) {
+      lines.push(
+        'Fill-only mode is on: read pages and fill in fields, but the user submits. Do not click buttons that',
+        'submit, save, send, approve or delete, and do not press Enter; the app refuses them (the snapshot marks',
+        'them "[submit: left to the user]"). When the form is filled, call browser_filled_fields, tell the user',
+        'in a short list what you filled and anything you guessed or could not find, and stop so they can',
+        'review and submit.'
+      )
+    }
   }
   if (im) {
     lines.push(
