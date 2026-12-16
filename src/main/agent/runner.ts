@@ -24,7 +24,8 @@ export interface ConversationStore {
 
 export interface RunnerDeps {
   store: ConversationStore
-  provider: (settings: Settings) => Provider
+  /** The conversation lets the factory tune per conversation (e.g. lighter thinking for voice). */
+  provider: (settings: Settings, conv?: Conversation) => Provider
   tools: (conv: Conversation) => ToolSpec[]
   computer: ComputerPort
   emit: (e: AgentEvent) => void
@@ -112,7 +113,7 @@ export class AgentRunner {
       }
       await commit({ id: randomUUID(), role: 'user', parts: userParts, createdAt: Date.now() })
 
-      const provider = this.deps.provider(settings)
+      const provider = this.deps.provider(settings, conv)
       const chatOnly = conv.mode === 'chat'
       const computerOn = conv.computerUse && !chatOnly
       const tools = this.deps.tools(conv)
@@ -215,7 +216,7 @@ export class AgentRunner {
       conversationId: conv.id,
       ensureComputerSession: async (activity) => {
         if (!conv.computerUse || conv.mode === 'chat') throw new ToolDeclined('Computer use is off in this conversation. Ask the user to turn it on.')
-        await computer.ensure(activity, conv.guide ? { readOnly: true } : undefined)
+        await computer.ensure(activity, conv.guide ? { readOnly: true } : conv.voice ? { voice: true } : undefined)
         emit({ conversationId: conv.id, state: { status: 'computer', step, activity } })
       },
       setActivity: (a) => computer.setActivity(a),

@@ -126,8 +126,11 @@ export interface VoiceSettings {
   enabled: boolean
   /** Electron accelerator, e.g. "Alt+Space". */
   shortcut: string
-  /** 'openai': any OpenAI-compatible /audio/transcriptions endpoint. 'local': a Whisper server on this Mac (127.0.0.1 only). */
-  engine: 'openai' | 'local'
+  /**
+   * 'openai': any OpenAI-compatible /audio/transcriptions endpoint. 'local': a Whisper server on this Mac (127.0.0.1 only).
+   * 'deepseek': DeepSeek's /v1/tools/asr (WAV or Ogg Opus only); uses the DeepSeek model key when no voice key is saved.
+   */
+  engine: 'openai' | 'local' | 'deepseek'
   baseURL: string
   model: string
   /** ISO 639-1 code passed to speech-to-text, e.g. "zh"; empty lets the engine detect it. */

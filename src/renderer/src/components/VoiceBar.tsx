@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { VoiceState } from '@shared/types'
 import { IconMic, IconX } from './icons'
+import { blobToWav } from '../wav'
 
 /** Stop recording after this much quiet following speech. */
-const SILENCE_MS = 1200
+const SILENCE_MS = 700
 /** Give up waiting for speech after this long. */
 const NO_SPEECH_MS = 6000
 const MAX_MS = 30000
@@ -93,7 +94,15 @@ export function VoiceBar(): React.JSX.Element {
       if (stopRef.current === finish) stopRef.current = null
       if (!send || !spoke || !chunks.length) return
       const blob = new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' })
-      await window.wren.voice.audio(await blob.arrayBuffer(), blob.type)
+      // Every engine reads WAV, and DeepSeek reads nothing Chromium records natively (WebM).
+      let wav: Uint8Array
+      try {
+        wav = await blobToWav(blob)
+      } catch {
+        await window.wren.voice.audio(await blob.arrayBuffer(), blob.type)
+        return
+      }
+      await window.wren.voice.audio(wav.buffer as ArrayBuffer, 'audio/wav')
     }
     rec.start(250)
     setRecording(true)
