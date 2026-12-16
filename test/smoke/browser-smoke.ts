@@ -2,6 +2,43 @@
 // BrowserController the same way the agent's browser_* tools do. Prints PASS/FAIL lines.
 import { app, BrowserWindow } from 'electron'
 import { BrowserController } from '../../src/main/browser/controller'
+import { ImHub } from '../../src/main/im/hub'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ImSnapshot } from '../../src/shared/types'
+
+// A page shaped like WhatsApp Web's chat view (the parts the WhatsApp extension reads).
+const WA = `<!doctype html><html><head><title>WhatsApp</title></head><body>
+<div id="main">
+  <header><span dir="auto" title="Maya Chen">Maya Chen</span></header>
+  <div id="list">
+    <div role="row"><div class="message-in"><div class="copyable-text" data-pre-plain-text="[09:12, 12/16/2026] Maya Chen: "><span class="selectable-text"><span>Hi Rex, are we still on for Friday?</span></span></div></div></div>
+    <div role="row"><div class="message-out"><div class="copyable-text" data-pre-plain-text="[09:15, 12/16/2026] Rex: "><span class="selectable-text"><span>Yes, 3pm works.</span></span></div></div></div>
+  </div>
+  <footer><div contenteditable="true" role="textbox" id="box"></div></footer>
+</div>
+<script>
+  window.sent = []
+  document.getElementById('box').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); window.sent.push(e.target.innerText) }
+  })
+  window.addIncoming = (t) => {
+    const row = document.createElement('div'); row.setAttribute('role','row')
+    row.innerHTML = '<div class="message-in"><div class="copyable-text" data-pre-plain-text="[09:20, 12/16/2026] Maya Chen: "><span class="selectable-text"><span></span></span></div></div>'
+    row.querySelector('span span').textContent = t
+    document.getElementById('list').appendChild(row)
+  }
+</script></body></html>`
+
+// A chat app no extension knows: read by the generic heuristics.
+const GENERIC = `<!doctype html><html><head><title>Team chat</title></head><body>
+<header><h1>Project Kite</h1></header>
+<main><ul class="messages">
+  <li class="message"><b class="author">Ana</b><p class="body">Can you send the deck today?</p></li>
+  <li class="message"><b class="author">Ben</b><p class="body">I need the numbers by noon.</p></li>
+</ul></main>
+<footer><textarea placeholder="Message #kite"></textarea></footer>
+</body></html>`
 
 const PAGE = `<!doctype html><html><head><title>Wren smoke</title></head><body>
 <h1>Checkout</h1>
@@ -23,7 +60,7 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow({ width: 1000, height: 800, show: true, webPreferences: { sandbox: true, contextIsolation: true } })
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(PAGE))
     const b = new BrowserController()
-    b.attach(win.webContents.id)
+    b.attach('t1', win.webContents.id)
 
     const snap = await b.snapshot()
     check('snapshot has heading', /heading\[1\] "Checkout"/.test(snap.snapshot), '')
@@ -74,6 +111,56 @@ app.whenReady().then(async () => {
       !!picked && picked.kind === 'element' && picked.tag === 'button' && picked.name === 'Go',
       picked && picked.kind === 'element' ? `${picked.tag} "${picked.name}" ${picked.selector} image=${!!picked.image}` : 'nothing picked'
     )
+
+    // ---- IM: live reading and inserting a draft (never sending) ----
+    const hub = new ImHub(join(tmpdir(), `wren-im-${Date.now()}.json`))
+    await hub.init()
+    const wa = new BrowserWindow({ width: 900, height: 700, show: true, webPreferences: { sandbox: true, contextIsolation: true } })
+    await wa.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(WA))
+    const snaps: ImSnapshot[] = []
+    const incoming: ImSnapshot[] = []
+    hub.on('snapshot', (x: ImSnapshot) => snaps.push(x))
+    hub.on('incoming', (x: ImSnapshot) => incoming.push(x))
+    hub.attach('im1', 'whatsapp', wa.webContents.id)
+    await new Promise((r) => setTimeout(r, 1800))
+    const first = await hub.snapshot('im1')
+    check(
+      'IM reads chat title and messages',
+      !!first && first.chatTitle === 'Maya Chen' && first.messages.length === 2,
+      JSON.stringify(first && { t: first.chatTitle, m: first.messages, input: first.inputFound })
+    )
+    check(
+      'IM tells incoming from outgoing',
+      !!first && first.messages[0].direction === 'in' && first.messages[0].sender === 'Maya Chen' && first.messages[1].direction === 'out',
+      ''
+    )
+    hub.setAutoSuggest('im1', true)
+    await wa.webContents.executeJavaScript("addIncoming('Could you bring the contract?')")
+    await new Promise((r) => setTimeout(r, 2000))
+    const last = snaps.at(-1)
+    check('IM sees a new message live', !!last && last.messages.at(-1)?.text === 'Could you bring the contract?', `${snaps.length} snapshots`)
+    check('IM raises incoming for auto-suggest', incoming.length === 1, `${incoming.length} incoming events`)
+
+    await hub.insert('Sure, I will bring it.\nSee you Friday!', { tabId: 'im1' })
+    const box = await wa.webContents.executeJavaScript("document.getElementById('box').innerText")
+    const sent = await wa.webContents.executeJavaScript('window.sent.length')
+    check('IM inserts a two-line draft into the input', /Sure, I will bring it\.\s*\n\s*See you Friday!/.test(String(box)), JSON.stringify(box))
+    check('IM insert never sends', sent === 0, `sent=${sent}`)
+
+    const gen = new BrowserWindow({ width: 900, height: 700, show: true, webPreferences: { sandbox: true, contextIsolation: true } })
+    await gen.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(GENERIC))
+    hub.attach('im2', 'feishu', gen.webContents.id)
+    await new Promise((r) => setTimeout(r, 1500))
+    const g = await hub.snapshot('im2')
+    check(
+      'IM generic reader finds messages and input',
+      !!g && g.messages.some((m) => m.text.includes('send the deck')) && g.inputFound,
+      JSON.stringify(g && { t: g.chatTitle, m: g.messages, input: g.inputFound, e: g.error })
+    )
+    await hub.insert('On it, sending by 11.', { tabId: 'im2' })
+    const ta = await gen.webContents.executeJavaScript("document.querySelector('textarea').value")
+    check('IM generic insert into a textarea', ta === 'On it, sending by 11.', JSON.stringify(ta))
+    hub.stop()
   } catch (e) {
     check('smoke run', false, String((e as Error).stack ?? e))
   }

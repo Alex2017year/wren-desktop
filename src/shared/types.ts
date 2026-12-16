@@ -33,6 +33,10 @@ export type Attachment =
   | { kind: 'page'; id: string; label: string; url: string; title: string; text: string; truncated: boolean }
   | { kind: 'app'; id: string; label: string; appName: string; bundleId: string; tree: string }
   | { kind: 'image'; id: string; label: string; image: ImageData }
+  /** The chat open in an IM tab (WhatsApp, Telegram, Slack…), captured when the message was sent. */
+  | { kind: 'im'; id: string; label: string; app: string; chatTitle: string; url: string; messages: ImMessage[]; capturedAt: number }
+  /** A file from disk: text-like files carry `text`, PDFs carry base64 `data`. */
+  | { kind: 'file'; id: string; label: string; name: string; mediaType: string; size: number; text?: string; data?: string }
 
 export type ToolResultContent = { type: 'text'; text: string } | { type: 'image'; image: ImageData }
 
@@ -66,6 +70,9 @@ export interface ChatMessage {
   meta?: { model?: string; stopReason?: string; inputTokens?: number; outputTokens?: number }
 }
 
+/** 'chat': plain conversation, no tools. 'work': browser, plugins and (optionally) computer use. */
+export type ConvMode = 'chat' | 'work'
+
 export interface Conversation {
   id: string
   title: string
@@ -74,6 +81,9 @@ export interface Conversation {
   messages: ChatMessage[]
   /** Computer use (screen + mouse + keyboard + Accessibility) allowed in this conversation. */
   computerUse: boolean
+  mode?: ConvMode
+  /** Plugin ids switched off for this conversation ('builtin:browser', or a plugin id). */
+  disabledPlugins?: string[]
 }
 
 export interface ConversationSummary {
@@ -100,6 +110,8 @@ export interface Settings {
   maxSteps: number
   /** 'session': ask once per turn before the first computer action. 'every': ask before every computer action. */
   computerApproval: 'session' | 'every'
+  /** How the user likes their IM replies written (tone, length, language). Used for reply suggestions. */
+  imReplyStyle: string
 }
 
 export interface SettingsUpdate {
@@ -111,6 +123,7 @@ export interface SettingsUpdate {
   hideWindowDuringComputerUse?: boolean
   maxSteps?: number
   computerApproval?: Settings['computerApproval']
+  imReplyStyle?: string
 }
 
 export type AgentState =
@@ -140,3 +153,192 @@ export interface HudState {
   activity: string
   paused: boolean
 }
+
+// ---------- plugins (MCP servers) ----------
+
+export type ToolPolicy = 'allow' | 'ask' | 'off'
+export type PluginTransport = 'stdio' | 'http'
+
+export interface PluginToolInfo {
+  name: string
+  title?: string
+  description: string
+  readOnly: boolean
+  policy: ToolPolicy
+}
+
+export interface PluginStatus {
+  state: 'off' | 'connecting' | 'connected' | 'error'
+  error?: string
+  tools: PluginToolInfo[]
+  /** Last lines the server wrote to stderr, for troubleshooting. */
+  log: string[]
+  server?: { name: string; version: string }
+}
+
+/** What the renderer sees of a plugin. Secret values (env, headers) never leave the main process. */
+export interface PluginView {
+  id: string
+  name: string
+  description: string
+  icon: string
+  transport: PluginTransport
+  command: string
+  args: string[]
+  cwd: string
+  url: string
+  enabled: boolean
+  source: 'user' | 'catalog' | 'claude-desktop'
+  envKeys: string[]
+  headerKeys: string[]
+  status: PluginStatus
+}
+
+/** Add or edit a plugin. In env/headers, a value of null keeps the stored secret. */
+export interface PluginInput {
+  name: string
+  description?: string
+  icon?: string
+  transport: PluginTransport
+  command?: string
+  args?: string[]
+  cwd?: string
+  url?: string
+  env?: Record<string, string | null>
+  headers?: Record<string, string | null>
+  source?: PluginView['source']
+}
+
+export interface CatalogEntry {
+  id: string
+  name: string
+  description: string
+  icon: string
+  transport: PluginTransport
+  command?: string
+  args?: string[]
+  url?: string
+  /** Fields the user fills in before adding: an env var, a header, or an extra command-line argument. */
+  fields?: Array<{ kind: 'env' | 'header' | 'arg'; key: string; label: string; placeholder?: string; secret?: boolean; prefix?: string }>
+  requires?: string
+  homepage: string
+}
+
+export interface ImportCandidate {
+  name: string
+  input: PluginInput
+  exists: boolean
+}
+
+// ---------- IM (web apps in the right panel) ----------
+
+export interface ImMessage {
+  sender: string
+  text: string
+  time?: string
+  /** in: from the other person; out: sent by the user. */
+  direction: 'in' | 'out' | 'unknown'
+}
+
+/** CSS selectors that tell Wren how to read one IM web app. Each list is tried in order. */
+export interface ImSelectors {
+  chatTitle: string[]
+  message: string[]
+  text: string[]
+  sender?: string[]
+  time?: string[]
+  /** Matches a message row (or something inside it) that the user sent. */
+  outgoing?: string[]
+  input: string[]
+  /** WhatsApp Web puts "[time, date] Sender: " in a data-pre-plain-text attribute. */
+  prePlainText?: boolean
+}
+
+export interface ImExtension {
+  id: string
+  name: string
+  /** One or two characters shown on the tile. */
+  glyph: string
+  /** Tile colour, CSS. */
+  color: string
+  homeUrl: string
+  /** Hostnames this extension reads (subdomains included). */
+  hosts: string[]
+  builtin: boolean
+  enabled: boolean
+  /** Without selectors the generic reader is used. */
+  selectors?: ImSelectors
+  note?: string
+}
+
+export interface ImExtensionInput {
+  name: string
+  glyph?: string
+  color?: string
+  homeUrl: string
+  selectors?: ImSelectors
+}
+
+export interface ImSnapshot {
+  tabId: string
+  extensionId: string
+  app: string
+  url: string
+  chatTitle: string
+  messages: ImMessage[]
+  inputFound: boolean
+  capturedAt: number
+  error?: string
+}
+
+export interface ImTabState {
+  tabId: string
+  extensionId: string
+  autoSuggest: boolean
+  snapshot: ImSnapshot | null
+}
+
+export interface ImSuggestions {
+  tabId: string
+  /** The incoming message the suggestions answer. */
+  forText: string
+  suggestions: string[]
+  error?: string
+  pending?: boolean
+}
+
+// ---------- browser ----------
+
+export interface BrowserHistoryEntry {
+  url: string
+  title: string
+  favicon?: string
+  visits: number
+  lastVisit: number
+}
+
+export type PanelTabKind = 'new' | 'web' | 'im'
+
+export interface BrowserTabInfo {
+  id: string
+  kind: PanelTabKind
+  url: string
+  title: string
+  active: boolean
+  extensionId?: string
+}
+
+/** Requests the main process sends to the browser pane (answered with browser:commandResult). */
+export type BrowserCommand =
+  | { reqId: string; op: 'open'; url: string; newTab: boolean }
+  | { reqId: string; op: 'switch'; tabId: string }
+  | { reqId: string; op: 'close'; tabId: string }
+
+export interface ConfirmRequest {
+  title: string
+  action: string
+  details?: string
+  /** Offer "always allow in this conversation". */
+  allowAlways?: boolean
+}
+export type ConfirmAnswer = 'once' | 'always' | 'deny'

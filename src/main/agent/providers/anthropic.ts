@@ -68,9 +68,10 @@ export class AnthropicProvider implements Provider {
       max_tokens: 64000,
       system: input.system,
       messages: this.buildMessages(input.history),
-      tools: this.buildTools(input),
       cache_control: { type: 'ephemeral' }
     }
+    const tools = this.buildTools(input)
+    if (tools.length) params.tools = tools
     if (supportsAdaptiveThinking(this.model)) {
       params.thinking = { type: 'adaptive', display: 'summarized' }
       params.output_config = { effort: this.opts.effort }
@@ -231,6 +232,11 @@ export function toAnthropicMessages(history: ChatMessage[], form: 'toolset' | 's
           blocks.push({ type: 'text', text: attachmentText(p.attachment) })
           const img = p.attachment.kind === 'element' ? p.attachment.image : p.attachment.kind === 'image' ? p.attachment.image : undefined
           if (img) blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })
+          const f = p.attachment
+          if (f.kind === 'file' && f.data && f.mediaType === 'application/pdf')
+            blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: f.data }, title: f.name } as BetaContentBlockParam)
+          else if (f.kind === 'file' && f.data && f.mediaType.startsWith('image/'))
+            blocks.push({ type: 'image', source: { type: 'base64', media_type: f.mediaType as 'image/png', data: f.data } })
           break
         }
         case 'tool_result': {

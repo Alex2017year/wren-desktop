@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentEvent, ChatMessage, Conversation, Part, Settings, ToolResultContent } from '@shared/types'
+import type { AgentEvent, ChatMessage, ConfirmAnswer, ConfirmRequest, Conversation, Part, Settings, ToolResultContent } from '@shared/types'
 import { COMPUTER_MEMBERS, describeMember, type ComputerMember } from '../computer/driver'
 import type { ComputerPort, InterruptReason } from '../computer/runtime'
-import { inputSchema, ToolDeclined, type ToolContext, type ToolSpec } from '../tools/types'
+import { toolInputSchema, ToolDeclined, type ToolContext, type ToolSpec } from '../tools/types'
 import { systemPrompt } from './systemPrompt'
 import {
   asComputerCall,
@@ -20,15 +20,33 @@ export interface ConversationStore {
 export interface RunnerDeps {
   store: ConversationStore
   provider: (settings: Settings) => Provider
-  tools: (opts: { computerUse: boolean }) => ToolSpec[]
+  tools: (conv: Conversation) => ToolSpec[]
   computer: ComputerPort
   emit: (e: AgentEvent) => void
   platform?: string
+  /** System prompt for a conversation (default: the built-in one). */
+  system?: (conv: Conversation) => string
+  /** How tools ask the user to approve something (default: approve nothing). */
+  confirm?: (req: ConfirmRequest) => Promise<ConfirmAnswer>
+}
+
+export interface SendOptions {
+  /** Overrides deps.confirm for this run. */
+  confirm?: (req: ConfirmRequest) => Promise<ConfirmAnswer>
 }
 
 type ToolCall = Extract<Part, { type: 'tool_call' }>
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** The error as the person should read it: a missing or wrong key gets a plain hint. */
+function friendlyError(e: unknown): string {
+  const text = errorText(e)
+  const status = (e as { status?: number } | null)?.status
+  if (/Could not resolve authentication method|apiKey|API key/i.test(text) && !status) return '还没有填 API Key。打开设置（⌘,）填好后再试。'
+  if (status === 401) return 'API Key 不对或已失效（401）。打开设置（⌘,）检查一下。'
+  return text
+}
 
 export class AgentRunner {
   private running = new Map<string, AbortController>()
@@ -48,7 +66,7 @@ export class AgentRunner {
   }
 
   /** Append a user message and run the model/tool loop until the model ends its turn. */
-  async send(conversationId: string, userParts: Part[]): Promise<void> {
+  async send(conversationId: string, userParts: Part[], opts: SendOptions = {}): Promise<ChatMessage[]> {
     if (this.running.has(conversationId)) throw new Error('This conversation is already running.')
     const conv = await this.deps.store.getConversation(conversationId)
     if (!conv) throw new Error('Conversation not found')
@@ -58,7 +76,9 @@ export class AgentRunner {
     const { emit } = this.deps
     const settings = this.deps.store.getSettings()
 
+    const produced: ChatMessage[] = []
     const commit = async (m: ChatMessage): Promise<void> => {
+      produced.push(m)
       conv.messages.push(m)
       conv.updatedAt = Date.now()
       await this.deps.store.saveConversation(conv)
@@ -88,10 +108,15 @@ export class AgentRunner {
       await commit({ id: randomUUID(), role: 'user', parts: userParts, createdAt: Date.now() })
 
       const provider = this.deps.provider(settings)
-      const tools = this.deps.tools({ computerUse: conv.computerUse })
+      const chatOnly = conv.mode === 'chat'
+      const computerOn = conv.computerUse && !chatOnly
+      const tools = this.deps.tools(conv)
       const byName = new Map(tools.map((t) => [t.name, t]))
-      const decls = tools.map((t) => ({ name: t.name, description: t.description, inputSchema: inputSchema(t.schema) }))
-      const system = systemPrompt({ computerUse: conv.computerUse, platform: this.deps.platform ?? process.platform })
+      const decls = tools.map((t) => ({ name: t.name, description: t.description, inputSchema: toolInputSchema(t) }))
+      const system = this.deps.system
+        ? this.deps.system(conv)
+        : systemPrompt({ computerUse: computerOn, platform: this.deps.platform ?? process.platform })
+      const confirm = opts.confirm ?? this.deps.confirm ?? (async () => 'deny' as const)
 
       for (let step = 1; step <= settings.maxSteps; step++) {
         if (ctrl.signal.aborted) break
@@ -101,7 +126,7 @@ export class AgentRunner {
           system,
           history: conv.messages,
           tools: decls,
-          computer: conv.computerUse,
+          computer: computerOn,
           signal: ctrl.signal,
           onPartial: (parts) =>
             emit({ conversationId, message: { id: draftId, role: 'assistant', parts, createdAt: Date.now() } })
@@ -118,14 +143,14 @@ export class AgentRunner {
 
         const calls = out.parts.filter((p): p is ToolCall => p.type === 'tool_call')
         if (!calls.length) break
-        const results = await this.runTools(calls, byName, conv, ctrl.signal, step)
+        const results = await this.runTools(calls, byName, conv, ctrl.signal, step, confirm)
         await commit({ id: randomUUID(), role: 'user', parts: results, createdAt: Date.now() })
         if (step === settings.maxSteps) await commit(notice('warning', `已达到单次最多 ${settings.maxSteps} 步，先停在这里。可以说“继续”。`))
       }
     } catch (err) {
       if (!ctrl.signal.aborted) {
         emit({ conversationId, error: errorText(err) })
-        await commit(notice('error', `出错了：${errorText(err)}`)).catch(() => {})
+        await commit(notice('error', `出错了：${friendlyError(err)}`)).catch(() => {})
       }
     } finally {
       this.deps.computer.endTurn()
@@ -141,6 +166,7 @@ export class AgentRunner {
       this.running.delete(conversationId)
       emit({ conversationId, state: { status: 'idle' }, done: true })
     }
+    return produced
   }
 
   /** A crash can leave tool calls without results; the APIs reject that, so answer them. */
@@ -173,7 +199,8 @@ export class AgentRunner {
     byName: Map<string, ToolSpec>,
     conv: Conversation,
     signal: AbortSignal,
-    step: number
+    step: number,
+    confirm: (req: ConfirmRequest) => Promise<ConfirmAnswer> = async () => 'deny'
   ): Promise<Part[]> {
     const { computer, emit } = this.deps
     const results: Part[] = []
@@ -182,11 +209,12 @@ export class AgentRunner {
       signal,
       conversationId: conv.id,
       ensureComputerSession: async (activity) => {
-        if (!conv.computerUse) throw new ToolDeclined('Computer use is off in this conversation. Ask the user to turn it on.')
+        if (!conv.computerUse || conv.mode === 'chat') throw new ToolDeclined('Computer use is off in this conversation. Ask the user to turn it on.')
         await computer.ensure(activity)
         emit({ conversationId: conv.id, state: { status: 'computer', step, activity } })
       },
-      setActivity: (a) => computer.setActivity(a)
+      setActivity: (a) => computer.setActivity(a),
+      confirm
     }
 
     for (const call of calls) {

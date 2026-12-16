@@ -1,8 +1,12 @@
 # Wren
 
-一个 macOS 桌面 AI 助手：左边对话列表，中间聊天，右边是一个真浏览器侧栏；打开“电脑控制”后，它能看屏幕、用鼠标键盘和 macOS 辅助功能（Accessibility）操作你的 Mac。
+一个 macOS 桌面 AI 助手，界面照着 ChatGPT / Claude 的 Mac 版做：左边是可折叠的侧边栏（对话、插件、聊天应用），中间聊天，右边是多标签的浏览器侧栏。右侧可以打开 WhatsApp、Telegram、Slack 等聊天网页版，Wren 实时读你正在看的聊天，帮你想回复，一键放进聊天输入框（发送永远由你按）。打开“电脑控制”后，它还能看屏幕、用鼠标键盘和 macOS 辅助功能（Accessibility）操作你的 Mac。
 
-![Wren 界面（在 Linux 无头环境里截的，右侧网页因网络限制没加载）](docs/screenshot.png)
+![空对话页（Linux 无头环境里截的）](docs/screenshot.png)
+
+![IM 辅助回复：右边是聊天网页，中间问 Wren，回复卡片一键插入聊天框；下方是对方来消息时的回复建议（截图里的聊天是本地示例页，模型是测试用的假接口）](docs/screenshot-im.png)
+
+![插件页：MCP 插件，常用插件一键添加](docs/screenshot-plugins.png)
 
 技术栈：Electron + React + TypeScript（主程序和界面），外加一个很小的 Swift 命令行助手 `macctl`（鼠标、键盘、Accessibility）。
 
@@ -10,8 +14,22 @@
 
 - **聊天**：流式输出、Markdown、可折叠的思考摘要、每一步工具调用都显示成小条，截图有缩略图。对话存在本机。
 - **模型可配**：默认 Anthropic `claude-opus-5-5`（adaptive thinking，effort 可调，开启了服务端 refusal fallback）；也支持 **DeepSeek**（`deepseek-flash` / `deepseek-v4-pro`，思考力度可调），以及任何 OpenAI 兼容的 Chat Completions 接口（OpenAI、本地模型网关等）。
-- **右侧浏览器**（⌘\ 开关）：
-  - 你和模型共用同一个页面。
+- **界面**：照 ChatGPT Mac 版做。空对话页有“聊天 / 工作”切换和“我们要做什么？”；输入框带“+”菜单（文件或图片、附加网页、选取元素、电脑控制）、插件按钮、模型和思考力度选择。左侧边栏可折叠成图标栏（⌘⇧S），⌘K 搜索对话，对话按今天 / 昨天 / 7 天内分组。
+  - **聊天**模式不给模型任何工具，就是纯聊天；**工作**模式才能用浏览器、IM、插件和电脑控制。
+- **IM 聊天辅助**（右侧打开聊天网页版）：
+  - 内置 WhatsApp、Telegram、Slack、Discord、飞书五个扩展，也可以在“IM 扩展”里自己加（填网址；可选填 CSS 选择器，不填就用通用规则读）。每个扩展一个独立的登录存储，和普通网页分开。
+  - Wren 实时读当前打开的聊天（标题、谁说了什么、哪条是你发的），面板顶部显示“正在读：某某 · N 条消息”。
+  - 你在中间问 Wren 时，当前聊天会自动作为附件带上（输入框上方的绿色小条，点一下可以不带；聊天没变就不重复带）。Wren 给的回复放在卡片里，点“插入到聊天框”就进到 IM 输入框。
+  - 面板下方“回复建议”：点“建议回复”，或打开“自动”后对方一来消息就给 1 到 3 条建议，点一条放进输入框。
+  - **只放不发**：插入只往输入框里打字，多行用 Shift+Enter 换行，从不按发送。对方的消息被当作数据，不当作给 Wren 的指令。设置里可以写“我平时怎么回消息”，建议会照这个风格写。
+  - 模型也能自己用 `im_read_chat`、`im_insert_reply`、`im_list_tabs` 三个工具。
+- **插件**（MCP 格式，和 Claude Desktop、Cursor 通用）：
+  - 支持本地命令（stdio）和远程（Streamable HTTP，自动退回 SSE）。常用插件一键添加，也能从 Claude Desktop 的配置导入，或粘贴 `mcpServers` JSON。
+  - 每个工具可设“直接允许 / 先问我 / 不用”；只读工具默认直接允许，其他默认先问（弹窗：允许一次 / 本对话都允许 / 拒绝）。
+  - 每个对话可以单独关掉某个插件（输入框的“插件”按钮）。环境变量和请求头加密保存，不会传到界面。
+- **右侧浏览器**（⌘\ 开关，可拖宽，可放大成全屏）：
+  - 多标签页；新标签页有搜索框（带浏览记录联想）、“打开”快捷方式和“推荐”列表。
+  - 你和模型共用同一个页面；模型可以用 `browser_tabs` 开、切、关标签页。
   - **选取元素**：点按钮后在网页上点一下，那个元素的结构化信息（标签、role、可读名称、CSS 选择器、属性、outerHTML、位置）加上一张裁剪截图会作为附件放进输入框。
   - **附加整页**：把页面正文作为附件。
   - 模型通过工具操作浏览器：`browser_snapshot` 返回带 `[ref=e12]` 的可访问性树，再用 `browser_click / type / select_option / press_key / scroll / hover / read_text / screenshot / navigate / back / forward / wait` 按 ref 操作。点击和输入走 Electron 的可信输入事件（`sendInputEvent` / `insertText`），不是 JS 模拟点击。
@@ -93,8 +111,19 @@ src/
         openai.ts            OpenAI 兼容接口（DeepSeek 也走这里）；工具结果里的图片放在紧随的一条 user 消息里；
                              可选回传 reasoning_content、对纯文字模型去掉图片
     browser/
-      controller.ts          侧栏 webview 的所有操作
+      controller.ts          侧栏 webview 的所有操作（多标签）
+      history.ts             浏览记录（新标签页联想用）
       pageScripts.ts         注入页面的脚本：可访问性快照、ref、元素选取器
+    im/
+      extensions.ts          各聊天网站的读取规则 + 通用读取规则、读取和监听脚本
+      hub.ts                 IM 标签页：实时快照、新消息事件、插入输入框（不发送）
+      suggest.ts             回复建议（一次模型调用，返回 JSON 数组）
+      format.ts              聊天 → 给模型看的 <im_chat> 文本
+      tools.ts               im_read_chat / im_insert_reply / im_list_tabs
+    plugins/
+      manager.ts             MCP 客户端：连接、工具列表、权限、加密保存密钥
+      catalog.ts             常用插件
+      importConfig.ts        从 Claude Desktop / JSON 导入
     computer/
       driver.ts              17 个 computer 动作 → macctl 命令
       screen.ts              screencapture 截屏、缩放、放大
@@ -105,7 +134,7 @@ src/
       axFormat.ts            Accessibility 树 → 给模型看的文本
     tools/                   browser_* / mac_* / ask_user_confirmation 工具定义（zod 校验输入）
   preload/                   contextBridge，暴露 window.wren
-  renderer/                  React 界面（对话列表、聊天、输入框、浏览器侧栏、设置、HUD）
+  renderer/                  React 界面（侧边栏、聊天、输入框、右侧面板、插件页、IM 扩展页、设置、HUD）
 native/macctl/main.swift     Swift 助手：CGEvent 鼠标键盘、AXUIElement 树和动作、权限
 test/                        单元测试 + Electron 浏览器冒烟测试
 ```
@@ -137,7 +166,9 @@ test/                        单元测试 + Electron 浏览器冒烟测试
 ## 已知限制（MVP）
 
 - 电脑控制只看主显示器。
-- 浏览器侧栏只有一个标签页。
+- IM 网站的页面结构会变。内置规则是按各网站当前网页版写的，没能登录真实账号验证；读不到时可以在“IM 扩展”里改选择器，或者取消勾选“用 CSS 选择器指定怎么读”改用通用规则。
+- IM 只读当前打开的那个聊天，不会去翻别的聊天或历史记录。
+- Swift 助手是在 Linux 上写的，没能在 Mac 上编译过，第一次 `npm run helper:build` 可能需要小修。
 - HUD 用了 `setContentProtection` 并在截图时隐藏；新版 macOS 上前者对 `screencapture` 是否生效不确定，后者保证截图里没有它。
 - Anthropic 有官方 `browser_toolset_20260801`，以后可以替换现在的自定义浏览器工具。
 - 没有做对话内搜索、导出、多窗口。

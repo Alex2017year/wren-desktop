@@ -1,4 +1,3 @@
-import { dialog } from 'electron'
 import { z } from 'zod'
 import type { MacHelper, AXTree, RunningApp } from '../computer/macHelper'
 import type { ScreenCapturer } from '../computer/screen'
@@ -95,17 +94,9 @@ export function controlTools(): ToolSpec[] {
         details: z.string().optional().describe('Recipient, amount, site, and anything else they should check')
       }),
       describe: () => '请你确认',
-      run: async (i) => {
-        const r = await dialog.showMessageBox({
-          type: 'question',
-          buttons: ['同意', '不同意'],
-          defaultId: 1,
-          cancelId: 1,
-          title: 'Wren 请你确认',
-          message: i.action,
-          detail: i.details ?? ''
-        })
-        if (r.response !== 0) throw new ToolDeclined('The user declined. Do not do this; ask what they want instead.')
+      run: async (i, ctx) => {
+        const r = await ctx.confirm({ title: 'Wren 请你确认', action: i.action, details: i.details })
+        if (r === 'deny') throw new ToolDeclined('The user declined. Do not do this; ask what they want instead.')
         return text('approved')
       }
     })

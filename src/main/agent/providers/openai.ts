@@ -206,6 +206,10 @@ export function toOpenAIMessages(history: ChatMessage[], opts: HistoryOptions = 
           const a = p.attachment
           const img = a.kind === 'element' || a.kind === 'image' ? a.image : undefined
           if (img) content.push(image(img))
+          if (a.kind === 'file' && a.data && a.mediaType === 'application/pdf')
+            content.push({ type: 'file', file: { filename: a.name, file_data: `data:application/pdf;base64,${a.data}` } } as never)
+          else if (a.kind === 'file' && a.data && a.mediaType.startsWith('image/'))
+            content.push(image({ mediaType: a.mediaType, data: a.data } as ImageData))
           break
         }
         default:
