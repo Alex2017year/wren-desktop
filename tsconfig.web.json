@@ -14,5 +14,5 @@
     "paths": { "@shared/*": ["src/shared/*"] }
   },
   "include": ["src/renderer/src/**/*", "src/shared/**/*", "src/preload/*.d.ts", "test/**/*.tsx"],
-  "exclude": ["test/smoke/deck-ui.tsx"]
+  "exclude": ["test/smoke/deck-ui.tsx", "test/smoke/sop-ui.tsx"]
 }

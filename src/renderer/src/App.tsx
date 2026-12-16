@@ -14,7 +14,9 @@ import type {
   Part,
   PluginView,
   Settings,
-  SettingsUpdate
+  SettingsUpdate,
+  SopEntry,
+  SopSimilar
 } from '@shared/types'
 import { MessageList } from './components/MessageList'
 import { Composer } from './components/Composer'
@@ -23,7 +25,7 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { SearchDialog, Sidebar } from './components/Sidebar'
 import { PluginsPage } from './components/PluginsPage'
 import { ImExtensionsPage } from './components/ImExtensionsPage'
-import { IconPanelRight } from './components/icons'
+import { IconPanelRight, IconX } from './components/icons'
 
 const SUGGESTIONS: Array<{ text: string; needsIm?: boolean }> = [
   { text: '帮我看看右边这个聊天，该怎么回？', needsIm: true },
@@ -58,6 +60,8 @@ export function App(): React.JSX.Element {
   const [error, setError] = useState('')
   const [panelWidth, setPanelWidth] = useState(() => Number(localStorage.getItem('wren.panelWidth')) || 520)
   const panel = useRef<RightPanelHandle>(null)
+  const [similar, setSimilar] = useState<SopSimilar | null>(null)
+  const dismissedSimilar = useRef<Set<string>>(new Set())
   const convId = useRef<string | null>(null)
   convId.current = conv?.id ?? null
   /** Per conversation: the chat fingerprint last attached. */
@@ -114,6 +118,29 @@ export function App(): React.JSX.Element {
       window.wren.im.onFocusTab((id) => panel.current?.focusTab(id))
     ]
     return () => offs.forEach((f) => f())
+  }, [])
+
+  // 总结成 SOP: PPT updates and drafts made now belong to the open conversation.
+  const activeId = conv?.id ?? null
+  const convRunning = !!conv && running.has(conv.id)
+  useEffect(() => {
+    void window.wren.sop.setActive(activeId)
+  }, [activeId])
+  // When a task ends and it looks like one done before, offer to save a SOP. Never saves by itself.
+  useEffect(() => {
+    setSimilar(null)
+    if (!activeId || convRunning || dismissedSimilar.current.has(activeId)) return
+    let live = true
+    void window.wren.sop.similar(activeId).then((s) => live && setSimilar(s))
+    return () => {
+      live = false
+    }
+  }, [activeId, convRunning])
+
+  const applySop = useCallback((entry: SopEntry, text: string, prefill = true) => {
+    const a: Attachment = { kind: 'file', id: `sop-${entry.id}-${Date.now()}`, label: `SOP：${entry.title}`, name: entry.name, mediaType: 'text/markdown', size: text.length, text }
+    setAttachments((xs) => [...xs.filter((x) => !(x.kind === 'file' && x.name === entry.name)), a])
+    if (prefill) window.dispatchEvent(new CustomEvent('wren:prefill', { detail: `按附上的 SOP「${entry.title}」来做这件事：` }))
   }, [])
 
   // Voice bar: a voice conversation changed (show it in the list) or the user asked to open it.
@@ -298,6 +325,7 @@ export function App(): React.JSX.Element {
         setDialog('plugins')
       }}
       imChat={imChat}
+      onUseSop={(e, t) => applySop(e, t, false)}
       imContext={imContext}
       onToggleImContext={() => setImContext((x) => !x)}
       placeholder={empty ? (mode === 'chat' ? '问 Wren 任何问题' : '使用 Wren 工作') : '给 Wren 发消息'}
@@ -358,6 +386,36 @@ export function App(): React.JSX.Element {
         <header className="chat-head drag">
           <span className="chat-title">{empty ? '' : (conv?.title ?? '')}</span>
           <span className="spacer" />
+          {similar && conv && !empty && !isRunning && (
+            <span className="sop-similar">
+              <span>和「{similar.title}」像是同一类事</span>
+              <button
+                className="g-link"
+                onClick={() => {
+                  dismissedSimilar.current.add(conv.id)
+                  setSimilar(null)
+                  panel.current?.openSop(true)
+                }}
+              >
+                存成 SOP？
+              </button>
+              <button
+                className="g-link"
+                title="不用"
+                onClick={() => {
+                  dismissedSimilar.current.add(conv.id)
+                  setSimilar(null)
+                }}
+              >
+                <IconX size={11} />
+              </button>
+            </span>
+          )}
+          {conv && !empty && !isRunning && (
+            <button className="btn small sop-btn" title="把这段对话做的事总结成下次能照着做的 SOP" onClick={() => panel.current?.openSop(true)}>
+              总结成 SOP
+            </button>
+          )}
           {!panelOpen && (
             <button className="icon" onClick={() => setPanelOpen(true)} title="打开右侧面板（⌘\）">
               <IconPanelRight size={17} />
@@ -438,6 +496,8 @@ export function App(): React.JSX.Element {
             void useChat(id)
           }}
           onManageIm={() => setDialog('im')}
+          conv={conv && !empty ? { id: conv.id, title: conv.title } : null}
+          onUseSop={applySop}
           onActiveImTab={(id) => {
             if (id) setActiveImTab(id)
             else setActiveImTab(null)
