@@ -3,6 +3,22 @@ import type { RunningApp } from '../computer/macHelper'
 import { BUILTIN_BROWSER, BUILTIN_IM } from '../tools/registry'
 import { describeIntent, isBrowser, matchInstant, mightSend, type InstantIntent } from './instant'
 import { sttReady, transcribe as defaultTranscribe, type SttRequest } from './stt'
+import type { PlannerResult } from './planner'
+import { VOICE_APPROVAL_MS } from '../computer/voicePolicy'
+import { randomUUID } from 'node:crypto'
+
+/** Why a streaming plan stopped early. */
+export type PlanStop = 'kill' | 'takeover' | 'cancel'
+
+export interface PlanOptions {
+  signal: AbortSignal
+  /** The app that was in front before the voice bar opened: where the work happens. */
+  target: string | null
+  /** Stop the plan (Esc twice, or the user took the pointer back after a pointer action). */
+  stop: (reason: PlanStop) => void
+  say: (text: string) => void
+  onTurn: (turn: number) => void
+}
 
 /** A voice conversation is reused for follow-ups spoken within this long, in the same mode. */
 export const REUSE_WINDOW_MS = 3 * 60 * 1000
@@ -33,6 +49,13 @@ export interface VoiceDeps {
   pushState: (s: VoiceState) => void
   transcribe?: (req: SttRequest) => Promise<string>
   now?: () => number
+  /**
+   * Drive mode's streaming planner (one command per line, each run as it is written). When absent,
+   * drive requests go through the regular agent runner.
+   */
+  plan?: (text: string, o: PlanOptions) => Promise<PlannerResult>
+  /** Asks to let Wren act on the Mac (once per few minutes of voice use). Falls back to `confirm`. */
+  approve?: (title: string, detail: string) => Promise<boolean>
 }
 
 /**
@@ -46,6 +69,10 @@ export class VoiceController {
   private lastScroll: { at: number; intent: Extract<InstantIntent, { kind: 'scroll' }> } | null = null
   private lastConv: { id: string; at: number; guide: boolean } | null = null
   private mode: VoiceSettings['mode']
+  /** The app in front before the bar took focus. */
+  private targetApp: string | null = null
+  private planAbort: AbortController | null = null
+  private approvedUntil = 0
 
   constructor(private deps: VoiceDeps) {
     this.mode = deps.settings().voice.mode
@@ -84,10 +111,17 @@ export class VoiceController {
     this.set({})
   }
 
+  /** Remember the app in front before the voice bar shows, so the work goes there and not to Wren. */
+  setTargetApp(name: string | null): void {
+    this.targetApp = name
+  }
+
   /** Esc or 关闭: stop whatever is running and clear the marks. */
   cancel(): void {
     this.sttAbort?.abort()
     this.sttAbort = null
+    this.planAbort?.abort('cancel')
+    this.planAbort = null
     const id = this.state.conversationId
     if (id && this.deps.runner.isRunning(id)) this.deps.runner.stop(id)
     this.deps.clearMarks?.()
@@ -138,6 +172,7 @@ export class VoiceController {
   }
 
   private async frontmostApp(): Promise<string | null> {
+    if (this.targetApp) return this.targetApp
     try {
       const apps = await this.deps.helper.call<RunningApp[]>('apps', {}, 3000)
       return apps.find((a) => a.active)?.name ?? null
@@ -211,6 +246,7 @@ export class VoiceController {
 
   private async runAgent(text: string): Promise<void> {
     const guide = this.mode === 'guide'
+    if (!guide && this.deps.plan) return this.runPlan(text)
     const conv = await this.voiceConversation(guide)
     this.lastConv = { id: conv.id, at: this.now(), guide }
     this.set({ phase: 'working', status: guide ? '正在看你的屏幕…' : '正在处理…', conversationId: conv.id })
@@ -229,6 +265,76 @@ export class VoiceController {
     const reply = lastAssistantText(added) || notice?.text
     this.set({ phase: 'done', status: undefined, reply: reply || '完成了。' })
   }
+
+  /** Drive mode with the streaming planner: lines run while the model writes them. */
+  private async runPlan(text: string): Promise<void> {
+    if (!(this.now() < this.approvedUntil)) {
+      const ok = await (this.deps.approve ?? this.deps.confirm)(
+        '让 Wren 操作你的 Mac？',
+        `Wren 会照你说的「${text.slice(0, 60)}」去点、输入和按键，尽量在后台进行，不动你的鼠标。连按两次 Esc 随时停止。接下来 3 分钟内的语音命令不再询问。`
+      )
+      if (!ok) return this.set({ phase: 'done', status: '没有操作。' })
+    }
+    this.approvedUntil = this.now() + VOICE_APPROVAL_MS
+
+    const conv = await this.voiceConversation(false)
+    this.lastConv = { id: conv.id, at: this.now(), guide: false }
+    this.set({ phase: 'working', status: '正在看屏幕…', heard: text, reply: undefined, conversationId: conv.id })
+    this.deps.conversationChanged(conv.id)
+
+    const ctrl = new AbortController()
+    this.planAbort = ctrl
+    let result: PlannerResult | null = null
+    let stopped: string | null = null
+    let error: string | null = null
+    try {
+      result = await this.deps.plan!(text, {
+        signal: ctrl.signal,
+        target: this.targetApp,
+        stop: (reason) => ctrl.abort(reason),
+        say: (s) => this.set({ status: s }),
+        onTurn: (n) => {
+          if (n > 1) this.set({ status: `第 ${n} 轮：看结果，接着做…` })
+        }
+      })
+    } catch (err) {
+      if (ctrl.signal.aborted) stopped = STOP_TEXT[(ctrl.signal.reason as PlanStop) ?? 'cancel'] ?? STOP_TEXT.cancel
+      else error = err instanceof Error ? err.message : String(err)
+    } finally {
+      if (this.planAbort === ctrl) this.planAbort = null
+    }
+    this.approvedUntil = this.now() + VOICE_APPROVAL_MS
+    this.lastConv = { id: conv.id, at: this.now(), guide: false }
+
+    const saved = await this.deps.store.getConversation(conv.id)
+    if (saved) {
+      saved.messages.push(...planMessages(text, result, stopped ?? (error ? `出错了：${error}` : null)))
+      await this.deps.store.saveConversation(saved)
+      this.deps.conversationChanged(conv.id)
+    }
+    if (error) return this.set({ phase: 'error', status: error })
+    if (stopped) return this.set({ phase: 'done', status: stopped, reply: undefined })
+    this.set({ phase: 'done', status: undefined, reply: result?.summary || '完成了。' })
+  }
+}
+
+/** Messages Wren adds to the voice conversation for one streamed plan. */
+export function planMessages(text: string, result: PlannerResult | null, stopped: string | null): ChatMessage[] {
+  const now = Date.now()
+  const parts: Part[] = []
+  if (result?.summary) parts.push({ type: 'text', text: result.summary })
+  if (result?.log.length) parts.push({ type: 'notice', level: 'info', text: `执行了 ${result.log.length} 步：\n${result.log.join('\n')}` })
+  if (stopped) parts.push({ type: 'notice', level: 'warning', text: stopped })
+  return [
+    { id: randomUUID(), role: 'user', createdAt: now, parts: [{ type: 'text', text }] },
+    { id: randomUUID(), role: 'assistant', createdAt: now, parts: parts.length ? parts : [{ type: 'text', text: '完成了。' }] }
+  ]
+}
+
+const STOP_TEXT: Record<PlanStop, string> = {
+  kill: '已停止（连按了两次 Esc）。',
+  takeover: '你动了鼠标或键盘，Wren 停下了。',
+  cancel: '已停止。'
 }
 
 /** The text of the last assistant message, trimmed for the bar. */

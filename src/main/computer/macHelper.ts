@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { EventEmitter } from 'node:events'
 
 /**
  * Client for `macctl`, the small Swift helper (native/macctl) that does what Node cannot:
@@ -12,7 +13,10 @@ import { createInterface } from 'node:readline'
  * macOS grants Accessibility and Screen Recording to the *responsible* app: Wren.app when
  * packaged, or the terminal/IDE you ran `npm run dev` from during development.
  */
-export class MacHelper {
+/** Unrequested lines from macctl after `watch_input`: the user touched the mouse or keyboard, or pressed Esc twice. */
+export type HelperEvent = { event: 'user_input'; kind: 'move' | 'click' | 'key' | 'scroll'; x?: number; y?: number } | { event: 'kill' }
+
+export class MacHelper extends EventEmitter<{ input: [HelperEvent] }> {
   private proc: ChildProcessWithoutNullStreams | null = null
   private nextId = 1
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
@@ -39,10 +43,14 @@ export class MacHelper {
     const proc = spawn(bin, [], { stdio: ['pipe', 'pipe', 'pipe'] })
     this.proc = proc
     createInterface({ input: proc.stdout }).on('line', (line) => {
-      let msg: { id: number; ok: boolean; result?: unknown; error?: string }
+      let msg: { id: number; ok: boolean; result?: unknown; error?: string; event?: string }
       try {
         msg = JSON.parse(line)
       } catch {
+        return
+      }
+      if (typeof msg.event === 'string') {
+        this.emit('input', msg as unknown as HelperEvent)
         return
       }
       const p = this.pending.get(msg.id)
@@ -75,6 +83,16 @@ export class MacHelper {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
       proc.stdin.write(JSON.stringify({ id, cmd, args }) + '\n')
     })
+  }
+
+  /** Starts macctl's listen-only input watch. False when macOS refuses it (no Input Monitoring). */
+  async watchInput(): Promise<boolean> {
+    try {
+      const r = await this.call<{ watching: boolean }>('watch_input', {}, 5000)
+      return !!r?.watching
+    } catch {
+      return false
+    }
   }
 
   stop(): void {
