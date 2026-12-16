@@ -28,7 +28,7 @@ import type {
 } from '@shared/types'
 import { Store } from './store'
 import { BrowserController } from './browser/controller'
-import { MacHelper } from './computer/macHelper'
+import { MacHelper, type AXTree, type HelperEvent, type RunningApp } from './computer/macHelper'
 import { ScreenCapturer } from './computer/screen'
 import { ComputerRuntime } from './computer/runtime'
 import { AgentRunner } from './agent/runner'
@@ -45,6 +45,8 @@ import { ImHub } from './im/hub'
 import { suggestReplies } from './im/suggest'
 import { Companion } from './computer/companion'
 import { VoiceController } from './voice/controller'
+import { runPlanner } from './voice/planner'
+import { LineExecutor } from './voice/lineExecutor'
 import { KnowledgeBase } from './knowledge/base'
 import { GroundedMetrics } from './grounded/metrics'
 import { GroundedService, InsertBlocked } from './grounded/service'
@@ -364,8 +366,68 @@ const voice = new VoiceController({
     return r.response === 0
   },
   conversationChanged: (id) => send('voice:conversation', id),
-  pushState: pushVoice
+  pushState: pushVoice,
+  approve: async (title, detail) => {
+    const opts = { type: 'question' as const, buttons: ['允许', '不允许'], defaultId: 0, cancelId: 1, title, message: title, detail, noLink: true }
+    const r = voiceBar && !voiceBar.isDestroyed() ? await dialog.showMessageBox(voiceBar, opts) : await dialog.showMessageBox(opts)
+    return r.response === 0
+  },
+  // Drive mode: stream one command per line and run each as it is written (see voice/planner.ts).
+  plan: async (text, o) => {
+    if (!helper.available) throw new Error('没找到 macctl 助手，先运行 npm run helper:build。')
+    // The voice bar took focus; put the app the user was in back in front, and aim keys at it.
+    if (o.target) await helper.call('open_app', { app: o.target }).catch(() => undefined)
+    await helper.call('bg_target', { app: o.target ?? '' }).catch(() => undefined)
+    const executor = new LineExecutor({
+      helper,
+      confirm: (title, detail) => voiceConfirm(title, detail),
+      markAct: (at, label) => companion.act(at, label)
+    })
+    // Esc twice always stops. Other input only counts as a takeover once Wren has used the real
+    // pointer; while it works in the background the user can keep using their Mac.
+    await helper.watchInput()
+    const onInput = (e: HelperEvent): void => {
+      if (e.event === 'kill') o.stop('kill')
+      else if (executor.movedPointer) o.stop('takeover')
+    }
+    helper.on('input', onInput)
+    try {
+      return await runPlanner(text, {
+        provider: () => makeProvider({ voice: true } as Conversation),
+        capture: () => capturer.screenshot(),
+        axTree: () => helper.call<AXTree>('ax_tree', { app: o.target ?? '', maxDepth: 18, maxNodes: 400, windowOnly: true }, 8000),
+        exec: (cmd, ctx) => executor.run(cmd, ctx),
+        say: o.say,
+        onTurn: o.onTurn,
+        signal: o.signal,
+        settleMs: 250,
+        maxTurns: Math.min(20, store.getSettings().maxSteps)
+      })
+    } finally {
+      helper.off('input', onInput)
+      companion.clear()
+    }
+  }
 })
+
+/** Confirmation for a key that could send something (Return in a chat box). */
+async function voiceConfirm(title: string, detail: string): Promise<boolean> {
+  const opts = { type: 'question' as const, buttons: ['按下', '不按'], defaultId: 1, cancelId: 1, title, message: title, detail, noLink: true }
+  const r = voiceBar && !voiceBar.isDestroyed() ? await dialog.showMessageBox(voiceBar, opts) : await dialog.showMessageBox(opts)
+  return r.response === 0
+}
+
+/** The app in front right now, unless it is Wren itself. */
+async function frontApp(): Promise<string | null> {
+  if (!helper.available) return null
+  try {
+    const apps = await helper.call<RunningApp[]>('apps', {}, 3000)
+    const a = apps.find((x) => x.active)
+    return a && a.pid !== process.pid ? a.name : null
+  } catch {
+    return null
+  }
+}
 
 async function openVoiceBar(): Promise<void> {
   if (!store.getSettings().voice.enabled) return
@@ -386,6 +448,9 @@ async function openVoiceBar(): Promise<void> {
       setTimeout(resolve, 3000)
     })
   }
+  // Remember where the user was before the bar takes focus: the work happens there.
+  const front = await frontApp()
+  if (front) voice.setTargetApp(front)
   voice.begin()
   voiceBar.show()
   voiceBar.focus()

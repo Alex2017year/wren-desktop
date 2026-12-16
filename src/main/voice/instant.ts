@@ -6,6 +6,8 @@
 // (https://github.com/walidboulanouar/freefall, src/freefall/instant.py, MIT License,
 // Copyright (c) 2026 Freefall contributors). This is a TypeScript rewrite with a Chinese grammar added.
 
+import { canonicalApp } from './appNames'
+
 export type InstantIntent =
   | { kind: 'scroll'; direction: 'up' | 'down'; amount: number }
   | { kind: 'key'; combo: string; label: string; browserOnly?: boolean }
@@ -218,7 +220,7 @@ export function matchInstant(text: string, ctx: MatchContext = {}): InstantInten
     if (TASKY_ZH.test(name) || TASKY_EN.test(name)) return null
     if (/^(?:标签|tab|window|窗口|它|这个|那个|it|this|that|new tab)$/i.test(name)) return null
     if (!/^[\p{L}\p{N} .'&+~-]+$/u.test(name)) return null
-    return { kind: 'open', app: name }
+    return { kind: 'open', app: canonicalApp(name) }
   }
   return null
 }

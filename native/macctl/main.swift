@@ -2,7 +2,12 @@
 //
 // Protocol: one JSON object per line on stdin, {"id": 1, "cmd": "click", "args": {...}},
 // and one JSON object per line on stdout, {"id": 1, "ok": true, "result": ...} or
-// {"id": 1, "ok": false, "error": "..."}.
+// {"id": 1, "ok": false, "error": "..."}. After `watch_input`, unrequested lines without an id
+// also arrive: {"event": "user_input", "kind": "move"|"click"|"key"|"scroll"} and {"event": "kill"}.
+//
+// Background mode (bg_* commands): act inside an app without moving the real pointer, through
+// Accessibility first (press, focus, insert text) and else CGEventPostToPid to that one process.
+// Every event macctl posts carries WREN_TAG, so the input watch can tell the user's input from ours.
 //
 // Coordinates are global display points with the origin at the top-left of the main display,
 // the same space as Electron's `screen` module and CGEvent.
@@ -132,8 +137,23 @@ func parseCombo(_ combo: String) throws -> (CGEventFlags, [CGEventFlags], CGKeyC
 
 let src = CGEventSource(stateID: .hidSystemState)
 
+/// Marks events macctl posts (kCGEventSourceUserData), so the input watch ignores them. "WRN1".
+let WREN_TAG: Int64 = 0x57524E31
+
+/// When set, events go to this process only (background mode) and the real pointer stays put.
+var postPid: pid_t? = nil
+
 func post(_ e: CGEvent?) {
-    e?.post(tap: .cghidEventTap)
+    guard let e = e else { return }
+    e.setIntegerValueField(.eventSourceUserData, value: WREN_TAG)
+    if let pid = postPid { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
+}
+
+func withPid<T>(_ pid: pid_t, _ f: () throws -> T) rethrows -> T {
+    let old = postPid
+    postPid = pid
+    defer { postPid = old }
+    return try f()
 }
 
 func cursor() -> CGPoint {
@@ -214,7 +234,8 @@ func drag(from a: CGPoint, to b: CGPoint, flags: CGEventFlags) {
 }
 
 func scroll(at p: CGPoint?, direction: String, amount: Int, flags: CGEventFlags) {
-    if let p = p { move(to: p) }
+    // In background mode the wheel event carries the point instead of moving the pointer there.
+    if let p = p, postPid == nil { move(to: p) }
     pressModifiers(flagOrder(flags), down: true)
     // Line units: one "click" of a mouse wheel is a few lines.
     for _ in 0..<max(1, amount) {
@@ -229,6 +250,7 @@ func scroll(at p: CGPoint?, direction: String, amount: Int, flags: CGEventFlags)
         }
         let e = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
         e?.flags = flags
+        if let p = p { e?.location = p }
         post(e)
         usleep(20_000)
     }
@@ -304,8 +326,12 @@ func findApp(_ q: String) -> NSRunningApplication? {
     let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
     if let pid = Int32(q) { return NSRunningApplication(processIdentifier: pid) }
     let lq = q.lowercased()
+    // The bundle's file name is the English name ("Finder"), even when the shown name is 访达.
+    let fileName = { (a: NSRunningApplication) in (a.bundleURL?.deletingPathExtension().lastPathComponent ?? "").lowercased() }
     return apps.first { ($0.bundleIdentifier ?? "").lowercased() == lq }
         ?? apps.first { ($0.localizedName ?? "").lowercased() == lq }
+        ?? apps.first { fileName($0) == lq }
+        ?? apps.first { ($0.bundleIdentifier ?? "").lowercased().hasSuffix("." + lq) }
         ?? apps.first { ($0.localizedName ?? "").lowercased().contains(lq) }
 }
 
@@ -320,7 +346,7 @@ func openApp(_ q: String) throws -> [String: Any] {
     var url: URL? = ws.urlForApplication(withBundleIdentifier: q)
     if url == nil {
         for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
-                    NSHomeDirectory() + "/Applications"] {
+                    NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"] {
             let candidate = URL(fileURLWithPath: dir).appendingPathComponent(q.hasSuffix(".app") ? q : q + ".app")
             if FileManager.default.fileExists(atPath: candidate.path) { url = candidate; break }
         }
@@ -485,6 +511,138 @@ func axAction(ref: String, action: String, value: String?) throws -> [String: An
     return ["message": "OK"]
 }
 
+// MARK: - Background mode
+
+/// The app the last background action went to; keys and text follow it.
+var bgPid: pid_t? = nil
+/// The text element the last background click focused; `bg_type` inserts into it.
+var bgFocus: AXUIElement? = nil
+let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
+
+func elementAt(_ p: CGPoint) -> AXUIElement? {
+    var el: AXUIElement?
+    let err = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &el)
+    return err == .success ? el : nil
+}
+
+func pidOf(_ el: AXUIElement) -> pid_t? {
+    var pid: pid_t = 0
+    return AXUIElementGetPid(el, &pid) == .success ? pid : nil
+}
+
+func axParent(_ el: AXUIElement) -> AXUIElement? {
+    guard let v = axAttr(el, kAXParentAttribute as String), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+    // swiftlint:disable:next force_cast
+    return (v as! AXUIElement)
+}
+
+/// Click at a point without moving the pointer: focus a text field or press the control under it
+/// through Accessibility, else post the mouse events to that app's process.
+func bgClick(at p: CGPoint, button: String, count: Int, flags: CGEventFlags) throws -> [String: Any] {
+    guard let el = elementAt(p), let pid = pidOf(el) else { throw CtlError("Nothing under (\(Int(p.x)), \(Int(p.y))) to act on in the background.") }
+    bgPid = pid
+    let role = axString(el, kAXRoleAttribute as String) ?? ""
+    if button == "left" && count == 1 && flags.isEmpty {
+        if textRoles.contains(role), AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+            bgFocus = el
+            return ["method": "ax-focus", "role": role, "pid": Int(pid)]
+        }
+        // The element at a point is often a label or image inside the button: try it and two parents.
+        var cur: AXUIElement? = el
+        for _ in 0..<3 {
+            guard let c = cur else { break }
+            if axActions(c).contains(kAXPressAction as String), AXUIElementPerformAction(c, kAXPressAction as CFString) == .success {
+                bgFocus = nil
+                return ["method": "ax-press", "role": axString(c, kAXRoleAttribute as String) ?? role, "pid": Int(pid)]
+            }
+            cur = axParent(c)
+        }
+    }
+    withPid(pid) { click(at: p, button: button, count: count, flags: flags) }
+    bgFocus = textRoles.contains(role) ? el : nil
+    return ["method": "pid", "role": role, "pid": Int(pid)]
+}
+
+func bgTargetPid() throws -> pid_t {
+    if let pid = bgPid { return pid }
+    guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { throw CtlError("No app to send input to.") }
+    return front
+}
+
+/// Type into the focused element of the target app: insert the text through Accessibility when the
+/// app allows it, else post Unicode key events to its process.
+func bgType(_ text: String) throws -> [String: Any] {
+    let pid = try bgTargetPid()
+    var target = bgFocus
+    if target == nil, let f = axAttr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as String), CFGetTypeID(f) == AXUIElementGetTypeID() {
+        // swiftlint:disable:next force_cast
+        target = (f as! AXUIElement)
+    }
+    if let el = target, !text.contains("\n"), !text.contains("\t"),
+       AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+        return ["method": "ax", "pid": Int(pid)]
+    }
+    withPid(pid) { typeText(text) }
+    return ["method": "pid", "pid": Int(pid)]
+}
+
+// MARK: - Input watch
+
+var watchTap: CFMachPort?
+var lastUserEmit: Double = 0
+var lastEsc: Double = 0
+
+/// Runs on the tap thread. Our own events carry WREN_TAG and are ignored.
+func handleTapEvent(_ type: CGEventType, _ e: CGEvent) {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let t = watchTap { CGEvent.tapEnable(tap: t, enable: true) }
+        return
+    }
+    if e.getIntegerValueField(.eventSourceUserData) == WREN_TAG { return }
+    let now = Date().timeIntervalSince1970
+    if type == .keyDown && e.getIntegerValueField(.keyboardEventKeycode) == 53 {
+        if now - lastEsc < 0.6 {
+            lastEsc = 0
+            emit(["event": "kill"])
+            return
+        }
+        lastEsc = now
+    }
+    if now - lastUserEmit < 0.2 { return }
+    lastUserEmit = now
+    let kind: String
+    switch type {
+    case .keyDown: kind = "key"
+    case .mouseMoved, .leftMouseDragged: kind = "move"
+    case .scrollWheel: kind = "scroll"
+    default: kind = "click"
+    }
+    let at = e.location
+    emit(["event": "user_input", "kind": kind, "x": Double(at.x), "y": Double(at.y)])
+}
+
+/// Starts a listen-only event tap on its own thread. Returns false when macOS refuses it
+/// (Input Monitoring / Accessibility not granted); the caller then falls back to pointer polling.
+func startInputWatch() -> Bool {
+    if watchTap != nil { return true }
+    let types: [CGEventType] = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+    let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+    guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask,
+                                      callback: { _, type, event, _ in
+                                          handleTapEvent(type, event)
+                                          return Unmanaged.passUnretained(event)
+                                      }, userInfo: nil) else { return false }
+    watchTap = tap
+    let thread = Thread {
+        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        CFRunLoopRun()
+    }
+    thread.start()
+    return true
+}
+
 // MARK: - Dispatch
 
 func handle(_ cmd: String, _ args: [String: Any]) throws -> Any {
@@ -551,6 +709,42 @@ func handle(_ cmd: String, _ args: [String: Any]) throws -> Any {
         guard let combo = str(args, "combo") else { throw CtlError("hold_key needs combo") }
         try pressCombo(combo, repeatCount: 1, holdSeconds: min(300, num(args, "duration") ?? 1))
         return "OK"
+    case "bg_click":
+        try requireAccessibility()
+        guard let x = num(args, "x"), let y = num(args, "y") else { throw CtlError("bg_click needs x, y") }
+        let flags = try modifiers(from: str(args, "modifiers"))
+        return try bgClick(at: CGPoint(x: x, y: y), button: str(args, "button") ?? "left", count: Int(num(args, "count") ?? 1), flags: flags)
+    case "bg_type":
+        try requireAccessibility()
+        return try bgType(str(args, "text") ?? "")
+    case "bg_key":
+        try requireAccessibility()
+        guard let combo = str(args, "combo") else { throw CtlError("bg_key needs combo") }
+        let pid = try bgTargetPid()
+        try withPid(pid) { try pressCombo(combo, repeatCount: Int(num(args, "repeat") ?? 1)) }
+        return ["method": "pid", "pid": Int(pid)]
+    case "bg_scroll":
+        try requireAccessibility()
+        guard let x = num(args, "x"), let y = num(args, "y") else { throw CtlError("bg_scroll needs x, y") }
+        let p = CGPoint(x: x, y: y)
+        guard let el = elementAt(p), let pid = pidOf(el) else { throw CtlError("Nothing under that point to scroll in the background.") }
+        bgPid = pid
+        let flags = try modifiers(from: str(args, "modifiers"))
+        withPid(pid) { scroll(at: p, direction: str(args, "direction") ?? "down", amount: Int(num(args, "amount") ?? 3), flags: flags) }
+        return ["method": "pid", "pid": Int(pid)]
+    case "bg_target":
+        // Aim keys and text at an app (by name) or clear the target ("").
+        bgFocus = nil
+        if let q = str(args, "app"), !q.isEmpty {
+            guard let a = findApp(q) else { throw CtlError("App is not running: \(q)") }
+            bgPid = a.processIdentifier
+        } else {
+            bgPid = nil
+        }
+        if let pid = bgPid { return ["pid": Int(pid)] }
+        return ["pid": NSNull()]
+    case "watch_input":
+        return ["watching": startInputWatch()]
     case "apps":
         return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(appInfo)
     case "open_app":
