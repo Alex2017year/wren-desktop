@@ -2,6 +2,54 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Attachment, ChatMessage, Part, ToolResultContent } from '@shared/types'
+import { IconCheck, IconCopy, IconInsert } from './icons'
+
+/** A ```reply block: a ready-to-send IM reply with Insert and Copy. */
+function ReplyCard({ text }: { text: string }): React.JSX.Element {
+  const [state, setState] = useState<'' | 'inserted' | 'copied'>('')
+  const [err, setErr] = useState('')
+  const flash = (s: 'inserted' | 'copied'): void => {
+    setState(s)
+    setTimeout(() => setState(''), 1800)
+  }
+  return (
+    <div className="reply-card">
+      <div className="reply-text">{text}</div>
+      <div className="reply-actions">
+        <button
+          className="btn small primary"
+          onClick={() => {
+            setErr('')
+            window.wren.im
+              .insert(text)
+              .then(() => flash('inserted'))
+              .catch((e) => setErr(String(e?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')))
+          }}
+          title="放进右侧聊天的输入框，你自己按发送"
+        >
+          {state === 'inserted' ? <IconCheck size={14} /> : <IconInsert size={14} />} {state === 'inserted' ? '已放入输入框' : '插入到聊天框'}
+        </button>
+        <button
+          className="btn small"
+          onClick={() => void navigator.clipboard.writeText(text).then(() => flash('copied'))}
+        >
+          {state === 'copied' ? <IconCheck size={14} /> : <IconCopy size={14} />} {state === 'copied' ? '已复制' : '复制'}
+        </button>
+        {err && <span className="reply-err">{err}</span>}
+      </div>
+    </div>
+  )
+}
+
+const mdComponents = {
+  pre(props: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) {
+    const child = (props.children as React.ReactElement<{ className?: string; children?: React.ReactNode }> | undefined)
+    const cls = child?.props?.className ?? ''
+    if (/\blanguage-reply\b/.test(cls)) return <ReplyCard text={String(child?.props?.children ?? '').replace(/\n$/, '')} />
+    const { node: _n, ...rest } = props
+    return <pre {...rest} />
+  }
+}
 
 type ToolResult = Extract<Part, { type: 'tool_result' }>
 
@@ -14,19 +62,13 @@ export function MessageList(props: { messages: ChatMessage[]; draft: ChatMessage
   }, [messages])
   const end = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' })
+    // Newer Chromium returns a promise from scrollIntoView; an effect must not return it.
+    void end.current?.scrollIntoView({ block: 'end' })
   }, [messages.length, draft])
 
   const visible = messages.filter((m) => m.parts.some((p) => p.type !== 'tool_result'))
   return (
     <div className="messages">
-      {visible.length === 0 && !draft && (
-        <div className="empty">
-          <div className="empty-mark">W</div>
-          <p>问点什么，或者在右侧浏览器里打开一个网页，选中元素附加到对话里。</p>
-          <p className="muted">打开“电脑控制”后，Wren 可以看屏幕并操作你的 Mac。</p>
-        </div>
-      )}
       {visible.map((m) => (
         <MessageItem key={m.id} message={m} results={results} />
       ))}
@@ -57,7 +99,9 @@ function PartView({ part, results }: { part: Part; results: Map<string, ToolResu
     case 'text':
       return (
         <div className="md">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{part.text}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+            {part.text}
+          </ReactMarkdown>
         </div>
       )
     case 'image':
@@ -89,7 +133,11 @@ function toolLabel(name: string, input: Record<string, unknown>, toolset?: strin
     return `电脑 · ${member}${c ? ` (${c[0]}, ${c[1]})` : ''}${input.text ? ` “${String(input.text).slice(0, 30)}”` : ''}`
   }
   const arg = (input.url ?? input.ref ?? input.app ?? input.key ?? input.action ?? '') as string
-  return `${name.replace(/^browser_/, '浏览器 · ').replace(/^mac_/, 'Mac · ')}${arg ? ` ${String(arg).slice(0, 60)}` : ''}`
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name)
+  if (mcp) return `插件 ${mcp[1]} · ${mcp[2]}`
+  if (name === 'im_insert_reply') return `IM · 放入输入框 “${String(input.text ?? '').slice(0, 30)}”`
+  if (name === 'im_read_chat') return 'IM · 读取当前聊天'
+  return `${name.replace(/^browser_/, '浏览器 · ').replace(/^mac_/, 'Mac · ').replace(/^im_/, 'IM · ')}${arg ? ` ${String(arg).slice(0, 60)}` : ''}`
 }
 
 function ToolStep({ call, result }: { call: Extract<Part, { type: 'tool_call' }>; result?: ToolResult }): React.JSX.Element {
@@ -117,10 +165,20 @@ function ToolStep({ call, result }: { call: Extract<Part, { type: 'tool_call' }>
 
 export function AttachmentChip(props: { attachment: Attachment; onRemove?: () => void }): React.JSX.Element {
   const a = props.attachment
-  const icon = a.kind === 'element' ? '⌖' : a.kind === 'page' ? '▤' : a.kind === 'app' ? '▣' : '▨'
+  const icon = { element: '⌖', page: '▤', app: '▣', image: '▨', im: '💬', file: '📄' }[a.kind]
   const img = a.kind === 'element' ? a.image : a.kind === 'image' ? a.image : undefined
   const title =
-    a.kind === 'element' ? `${a.pageTitle}\n${a.selector}` : a.kind === 'page' ? a.url : a.kind === 'app' ? a.bundleId : a.label
+    a.kind === 'element'
+      ? `${a.pageTitle}\n${a.selector}`
+      : a.kind === 'page'
+        ? a.url
+        : a.kind === 'app'
+          ? a.bundleId
+          : a.kind === 'im'
+            ? `${a.app} · ${a.chatTitle}（${a.messages.length} 条消息）`
+            : a.kind === 'file'
+              ? `${a.name}（${Math.max(1, Math.round(a.size / 1024))} KB）`
+              : a.label
   return (
     <span className="chip" title={title}>
       {img ? <img src={`data:${img.mediaType};base64,${img.data}`} /> : <span className="chip-icon">{icon}</span>}

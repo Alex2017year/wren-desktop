@@ -1,4 +1,5 @@
 import type { Attachment, ChatMessage, Part, ProviderKind } from '@shared/types'
+import { imChatText } from '../../im/format'
 
 export interface ToolDecl {
   name: string
@@ -62,6 +63,11 @@ export function attachmentText(a: Attachment): string {
       return `<attached_app name="${a.appName}" bundle="${a.bundleId}">\n${a.tree}\n</attached_app>`
     case 'image':
       return `<attached_image label="${a.label}"/>`
+    case 'im':
+      return imChatText(a)
+    case 'file':
+      if (a.text !== undefined) return `<attached_file name="${a.name}" type="${a.mediaType}">\n${a.text}\n</attached_file>`
+      return `<attached_file name="${a.name}" type="${a.mediaType}"/>`
   }
 }
 

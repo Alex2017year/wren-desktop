@@ -1,5 +1,7 @@
 import { webContents, type WebContents, type NativeImage } from 'electron'
-import type { Attachment, ImageData } from '@shared/types'
+import type { Attachment, BrowserCommand, BrowserTabInfo, ImageData } from '@shared/types'
+
+type DistributiveOmit<T, K extends keyof any> = T extends unknown ? Omit<T, K> : never
 import {
   PICKER_SCRIPT,
   PICK_CANCEL_SCRIPT,
@@ -66,40 +68,100 @@ function toImage(img: NativeImage, maxWidth: number): ImageData {
  * browser action the agent and the UI need.
  */
 export class BrowserController {
-  private wc: WebContents | null = null
-  private waiters: Array<(wc: WebContents) => void> = []
-  /** Asks the renderer to open the sidebar browser (set by main/index.ts). */
-  requestOpen: () => void = () => {}
+  private tabs = new Map<string, WebContents>()
+  private active: string | null = null
+  private waiters = new Map<string, Array<(wc: WebContents) => void>>()
+  /** Every tab of the right panel (web, IM and new-tab pages), as the renderer last reported them. */
+  panelTabs: BrowserTabInfo[] = []
+  /** Sends a command to the right panel and resolves with its answer (set by main/index.ts). */
+  command: (cmd: DistributiveOmit<BrowserCommand, 'reqId'>) => Promise<unknown> = async () => {
+    throw new Error('The browser panel is not available.')
+  }
+  /** Called on every page load in a web tab (history). */
+  onVisit: (v: { url: string; title: string; favicon?: string }) => void = () => {}
 
-  attach(webContentsId: number): void {
+  attach(tabId: string, webContentsId: number): void {
     const wc = webContents.fromId(webContentsId)
     if (!wc) return
-    this.wc = wc
+    if (this.tabs.get(tabId) === wc) return
+    this.tabs.set(tabId, wc)
+    if (!this.active) this.active = tabId
     wc.once('destroyed', () => {
-      if (this.wc === wc) this.wc = null
+      if (this.tabs.get(tabId) === wc) this.detach(tabId)
     })
-    // Pages may not open windows; links meant for new windows open in the sidebar instead.
+    // Pages may not open windows; links meant for new windows open in a new tab instead.
     wc.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/i.test(url)) void wc.loadURL(url)
+      if (/^https?:/i.test(url)) void this.command({ op: 'open', url, newTab: true }).catch(() => {})
       return { action: 'deny' }
     })
-    for (const w of this.waiters.splice(0)) w(wc)
+    let favicon: string | undefined
+    wc.on('page-favicon-updated', (_e, icons) => {
+      favicon = icons.find((i) => /^https:/.test(i))
+      if (favicon) this.onVisit({ url: wc.getURL(), title: wc.getTitle(), favicon })
+    })
+    wc.on('did-navigate', () => (favicon = undefined))
+    wc.on('page-title-updated', () => {
+      const url = wc.getURL()
+      if (/^https?:/.test(url)) this.onVisit({ url, title: wc.getTitle(), favicon })
+    })
+    for (const w of this.waiters.get(tabId)?.splice(0) ?? []) w(wc)
+    for (const w of this.waiters.get('*')?.splice(0) ?? []) w(wc)
+  }
+
+  detach(tabId: string): void {
+    this.tabs.delete(tabId)
+    if (this.active === tabId) this.active = [...this.tabs.keys()].pop() ?? null
+  }
+
+  /** The user (or the agent) switched to a web tab: browser tools act on it from now on. */
+  setActive(tabId: string): void {
+    if (this.tabs.has(tabId)) this.active = tabId
   }
 
   get isOpen(): boolean {
-    return !!this.wc && !this.wc.isDestroyed()
+    return !!this.current
   }
 
-  async ensure(timeoutMs = 8000): Promise<WebContents> {
-    if (this.wc && !this.wc.isDestroyed()) return this.wc
-    this.requestOpen()
+  private get current(): WebContents | null {
+    const wc = this.active ? this.tabs.get(this.active) : undefined
+    return wc && !wc.isDestroyed() ? wc : null
+  }
+
+  private waitFor(tabId: string, timeoutMs: number): Promise<WebContents> {
+    const existing = this.tabs.get(tabId)
+    if (existing && !existing.isDestroyed()) return Promise.resolve(existing)
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('The sidebar browser did not open.')), timeoutMs)
-      this.waiters.push((wc) => {
+      const t = setTimeout(() => reject(new Error('The browser tab did not open.')), timeoutMs)
+      const list = this.waiters.get(tabId) ?? []
+      list.push((wc) => {
         clearTimeout(t)
         resolve(wc)
       })
+      this.waiters.set(tabId, list)
     })
+  }
+
+  /** Open a URL in a web tab of the right panel (a new tab, or the current new-tab page). */
+  async openTab(url: string, newTab: boolean): Promise<{ tabId: string; wc: WebContents }> {
+    const tabId = (await this.command({ op: 'open', url, newTab })) as string
+    const wc = await this.waitFor(tabId, 10000)
+    this.active = tabId
+    return { tabId, wc }
+  }
+
+  async switchTab(tabId: string): Promise<void> {
+    await this.command({ op: 'switch', tabId })
+    if (this.tabs.has(tabId)) this.active = tabId
+  }
+
+  async closeTab(tabId: string): Promise<void> {
+    await this.command({ op: 'close', tabId })
+  }
+
+  async ensure(): Promise<WebContents> {
+    const wc = this.current
+    if (wc) return wc
+    return (await this.openTab('about:blank', false)).wc
   }
 
   private async exec<T>(script: string, userGesture = false): Promise<T> {
@@ -122,8 +184,14 @@ export class BrowserController {
   }
 
   async navigate(url: string): Promise<{ url: string; title: string }> {
-    const wc = await this.ensure()
     const target = normalizeUrl(url)
+    if (!this.current) {
+      const { wc } = await this.openTab(target, false)
+      await new Promise((r) => setTimeout(r, 300))
+      await this.waitForLoad()
+      return { url: wc.getURL(), title: wc.getTitle() }
+    }
+    const wc = await this.ensure()
     try {
       await wc.loadURL(target)
     } catch (e) {
@@ -194,8 +262,13 @@ export class BrowserController {
     const wc = await this.ensure()
     const r = await this.exec<{ ok: true } | ScriptError>(focusRefScript(ref, opts.clear ?? true))
     if (isError(r)) throw new Error(r.error)
-    if (opts.clear !== false) wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-    if (opts.clear !== false) wc.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+    if (opts.clear !== false) {
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+      // Key events and insertText travel separately; a late Backspace would eat the last character.
+      await new Promise((r) => setTimeout(r, 60))
+      await wc.executeJavaScript('0').catch(() => {})
+    }
     if (value) await wc.insertText(value)
     if (opts.submit) await this.pressKey('Enter')
     await this.waitForLoad(8000)
@@ -259,7 +332,7 @@ export class BrowserController {
   }
 
   async cancelPick(): Promise<void> {
-    if (this.wc && !this.wc.isDestroyed()) await this.wc.executeJavaScript(PICK_CANCEL_SCRIPT).catch(() => {})
+    await this.current?.executeJavaScript(PICK_CANCEL_SCRIPT).catch(() => {})
   }
 
   async pageAttachment(): Promise<Attachment> {

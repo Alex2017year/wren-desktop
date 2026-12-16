@@ -1,7 +1,24 @@
-import { app, BrowserWindow, ipcMain, Menu, screen, shell, globalShortcut } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, globalShortcut } from 'electron'
 import { join } from 'node:path'
-import { writeFile } from 'node:fs/promises'
-import type { Attachment, Part, PermissionStatus, SettingsUpdate } from '@shared/types'
+import { randomUUID } from 'node:crypto'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import type {
+  Attachment,
+  BrowserCommand,
+  BrowserTabInfo,
+  ConfirmAnswer,
+  ConfirmRequest,
+  Conversation,
+  ConvMode,
+  ImExtensionInput,
+  ImSnapshot,
+  ImSuggestions,
+  Part,
+  PermissionStatus,
+  PluginInput,
+  SettingsUpdate,
+  ToolPolicy
+} from '@shared/types'
 import { Store } from './store'
 import { BrowserController } from './browser/controller'
 import { MacHelper } from './computer/macHelper'
@@ -12,10 +29,25 @@ import { AnthropicProvider } from './agent/providers/anthropic'
 import { OpenAIProvider } from './agent/providers/openai'
 import { deepseekAcceptsImages } from './agent/models'
 import type { Provider } from './agent/providers/types'
-import { buildTools } from './tools/registry'
+import { buildTools, BUILTIN_BROWSER, BUILTIN_IM } from './tools/registry'
+import { systemPrompt } from './agent/systemPrompt'
+import { BrowserHistory } from './browser/history'
+import { PluginManager } from './plugins/manager'
+import { ImHub } from './im/hub'
+import { suggestReplies } from './im/suggest'
+
+// Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
+app.userAgentFallback = app.userAgentFallback
+  .replace(/\sElectron\/\S+/, '')
+  .replace(new RegExp(`\\s${app.getName()}\\/\\S+`, 'i'), '')
+  .replace(/\swren-desktop\/\S+/i, '')
 
 const store = new Store()
 const browser = new BrowserController()
+const userData = app.getPath('userData')
+const history = new BrowserHistory(join(userData, 'browser-history.json'))
+const plugins = new PluginManager(join(userData, 'plugins.json'))
+const im = new ImHub(join(userData, 'im-extensions.json'))
 const helper = new MacHelper()
 const capturer = new ScreenCapturer(() => store.getSettings().screenshotMaxEdge)
 let mainWindow: BrowserWindow | null = null
@@ -91,15 +123,93 @@ function makeProvider(): Provider {
   })
 }
 
+function send(channel: string, ...args: unknown[]): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args)
+}
+
+/** Asks the user in a native dialog. "Always" lasts for this conversation. */
+async function confirmDialog(req: ConfirmRequest): Promise<ConfirmAnswer> {
+  const buttons = req.allowAlways ? ['允许一次', '本对话都允许', '拒绝'] : ['允许', '拒绝']
+  const opts = {
+    type: 'question' as const,
+    buttons,
+    defaultId: 0,
+    cancelId: buttons.length - 1,
+    title: req.title,
+    message: req.title,
+    detail: [req.action, req.details].filter(Boolean).join('\n\n'),
+    noLink: true
+  }
+  const r = mainWindow ? await dialog.showMessageBox(mainWindow, opts) : await dialog.showMessageBox(opts)
+  if (r.response === buttons.length - 1) return 'deny'
+  return req.allowAlways && r.response === 1 ? 'always' : 'once'
+}
+
 const runner = new AgentRunner({
   store,
   provider: makeProvider,
-  tools: (opts) => buildTools({ browser, helper, capturer }, opts),
+  tools: (conv) => buildTools({ browser, helper, capturer, plugins, im }, conv),
+  system: (conv) => {
+    const off = conv.disabledPlugins ?? []
+    return systemPrompt({
+      computerUse: conv.computerUse && conv.mode !== 'chat',
+      platform: process.platform,
+      mode: conv.mode ?? 'work',
+      browser: !off.includes(BUILTIN_BROWSER),
+      im: !off.includes(BUILTIN_IM),
+      plugins: plugins.activeSummaries(off).map((p) => `${p.name} (${p.prefix}*)${p.description ? `: ${p.description}` : ''}`)
+    })
+  },
+  confirm: confirmDialog,
   computer,
-  emit: (e) => mainWindow?.webContents.send('agent:event', e)
+  emit: (e) => send('agent:event', e)
 })
 
-browser.requestOpen = () => mainWindow?.webContents.send('browser:open')
+// ---- Right panel: main asks the renderer to open, switch or close tabs. ----
+const pendingCommands = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
+browser.command = (cmd) =>
+  new Promise((resolve, reject) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return reject(new Error('The app window is closed.'))
+    const reqId = randomUUID()
+    const timer = setTimeout(() => {
+      pendingCommands.delete(reqId)
+      reject(new Error('The browser panel did not answer.'))
+    }, 10000)
+    pendingCommands.set(reqId, { resolve, reject, timer })
+    send('browser:command', { ...cmd, reqId } as BrowserCommand)
+  })
+browser.onVisit = (v) => history.visit(v)
+
+// ---- IM: live chat, focus requests, auto-suggest. ----
+im.on('snapshot', (s: ImSnapshot) => send('im:snapshot', s))
+im.on('extensions', () => send('im:extensions', im.extensions()))
+im.on('tab', () => send('im:states', im.states()))
+im.on('focus-tab', (tabId: string) => send('im:focusTab', tabId))
+const suggestRuns = new Map<string, AbortController>()
+async function runSuggest(snap: ImSnapshot): Promise<void> {
+  const last = snap.messages.at(-1)
+  const forText = last?.text ?? ''
+  suggestRuns.get(snap.tabId)?.abort()
+  const ctrl = new AbortController()
+  suggestRuns.set(snap.tabId, ctrl)
+  send('im:suggestions', { tabId: snap.tabId, forText, suggestions: [], pending: true } satisfies ImSuggestions)
+  try {
+    const suggestions = await suggestReplies(makeProvider(), snap, store.getSettings().imReplyStyle ?? '', ctrl.signal)
+    if (!ctrl.signal.aborted) send('im:suggestions', { tabId: snap.tabId, forText, suggestions } satisfies ImSuggestions)
+  } catch (err) {
+    if (!ctrl.signal.aborted)
+      send('im:suggestions', { tabId: snap.tabId, forText, suggestions: [], error: errMsg(err) } satisfies ImSuggestions)
+  } finally {
+    if (suggestRuns.get(snap.tabId) === ctrl) suggestRuns.delete(snap.tabId)
+  }
+}
+im.on('incoming', (snap: ImSnapshot) => void runSuggest(snap))
+
+plugins.on('changed', () => send('plugins:changed', plugins.list()))
+
+function errMsg(err: unknown): string {
+  return String((err as Error)?.message ?? err)
+}
 
 function createMainWindow(): void {
   mainWindow = new BrowserWindow({
@@ -131,8 +241,9 @@ function createMainWindow(): void {
   mainWindow.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(process.env['ELECTRON_RENDERER_URL'] ?? 'file:')) e.preventDefault()
   })
-  // The sidebar <webview> hosts arbitrary sites: no preload, no Node, isolated.
+  // The right panel's <webview>s host arbitrary sites: no preload, no Node, isolated.
   mainWindow.webContents.on('will-attach-webview', (_e, prefs, params) => {
+    if (params.partition !== 'persist:wren-im') params.partition = 'persist:wren-browser'
     delete prefs.preload
     prefs.nodeIntegration = false
     prefs.nodeIntegrationInSubFrames = false
@@ -167,27 +278,40 @@ function registerIpc(): void {
 
   ipcMain.handle('conv:list', () => store.listConversations())
   ipcMain.handle('conv:get', (_e, id: string) => store.getConversation(id))
-  ipcMain.handle('conv:new', async () => {
-    const c = store.newConversation()
+  ipcMain.handle('conv:new', async (_e, init?: { mode?: ConvMode; computerUse?: boolean; disabledPlugins?: string[] }) => {
+    const c = store.newConversation({
+      mode: init?.mode === 'chat' ? 'chat' : 'work',
+      computerUse: !!init?.computerUse,
+      disabledPlugins: Array.isArray(init?.disabledPlugins) ? init!.disabledPlugins.map(String) : []
+    })
     await store.saveConversation(c)
     return c
   })
+  const editConv = async (id: string, f: (c: Conversation) => void): Promise<void> => {
+    const c = await store.getConversation(id)
+    if (!c) return
+    f(c)
+    await store.saveConversation(c)
+  }
+  ipcMain.handle('conv:setMode', (_e, id: string, mode: ConvMode) =>
+    editConv(id, (c) => {
+      // Chat mode sends no tools, so it can only be chosen before any tool has run.
+      if (mode === 'chat' && c.messages.some((m) => m.parts.some((p) => p.type === 'tool_call'))) return
+      c.mode = mode === 'chat' ? 'chat' : 'work'
+    })
+  )
+  ipcMain.handle('conv:setDisabledPlugins', (_e, id: string, ids: string[]) =>
+    editConv(id, (c) => (c.disabledPlugins = Array.isArray(ids) ? ids.map(String) : []))
+  )
   ipcMain.handle('conv:delete', (_e, id: string) => {
     runner.stop(id)
     return store.deleteConversation(id)
   })
-  ipcMain.handle('conv:setComputerUse', async (_e, id: string, on: boolean) => {
-    const c = await store.getConversation(id)
-    if (!c) return
-    c.computerUse = !!on
-    await store.saveConversation(c)
-  })
+  ipcMain.handle('conv:setComputerUse', (_e, id: string, on: boolean) => editConv(id, (c) => (c.computerUse = !!on)))
 
   ipcMain.handle('agent:send', (_e, id: string, parts: Part[]) => {
     // Runs in the background; progress arrives as agent:event.
-    void runner.send(id, parts).catch((err) =>
-      mainWindow?.webContents.send('agent:event', { conversationId: id, error: String(err?.message ?? err), done: true })
-    )
+    void runner.send(id, parts).catch((err) => send('agent:event', { conversationId: id, error: errMsg(err), done: true }))
   })
   ipcMain.handle('agent:stop', (_e, id: string) => runner.stop(id))
   ipcMain.on('hud:stop', () => {
@@ -195,10 +319,79 @@ function registerIpc(): void {
     for (const id of runner.runningIds()) runner.stop(id)
   })
 
-  ipcMain.handle('browser:attach', (_e, webContentsId: number) => browser.attach(webContentsId))
+  // ---- Right panel tabs ----
+  ipcMain.handle('browser:attach', (_e, tabId: string, webContentsId: number, kind: 'web' | 'im', extensionId?: string) => {
+    if (kind === 'im' && extensionId) {
+      browser.detach(tabId)
+      im.attach(tabId, extensionId, webContentsId)
+    } else {
+      im.detach(tabId)
+      browser.attach(tabId, webContentsId)
+    }
+  })
+  ipcMain.handle('browser:detach', (_e, tabId: string) => {
+    browser.detach(tabId)
+    im.detach(tabId)
+  })
+  ipcMain.handle('browser:activate', (_e, tabId: string) => {
+    browser.setActive(tabId)
+    im.setActive(tabId)
+  })
+  ipcMain.handle('browser:tabs', (_e, tabs: BrowserTabInfo[]) => {
+    browser.panelTabs = Array.isArray(tabs) ? tabs : []
+  })
+  ipcMain.on('browser:commandResult', (_e, reqId: string, ok: boolean, value: unknown) => {
+    const p = pendingCommands.get(reqId)
+    if (!p) return
+    pendingCommands.delete(reqId)
+    clearTimeout(p.timer)
+    if (ok) p.resolve(value)
+    else p.reject(new Error(String(value)))
+  })
+  ipcMain.handle('browser:history', (_e, q?: string) => (q ? history.search(q) : history.recent(24)))
+  ipcMain.handle('browser:clearHistory', () => history.clear())
   ipcMain.handle('browser:pick', (): Promise<Attachment | null> => browser.pick())
   ipcMain.handle('browser:cancelPick', () => browser.cancelPick())
   ipcMain.handle('browser:pageAttachment', () => browser.pageAttachment())
+
+  // ---- Files attached to a message ----
+  ipcMain.handle('files:pick', async (): Promise<Attachment[]> => {
+    const r = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'] })
+      : await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] })
+    if (r.canceled) return []
+    const out: Attachment[] = []
+    for (const path of r.filePaths.slice(0, 10)) out.push(await fileAttachment(path))
+    return out
+  })
+
+  // ---- Plugins (MCP servers) ----
+  ipcMain.handle('plugins:list', () => plugins.list())
+  ipcMain.handle('plugins:catalog', () => plugins.catalog())
+  ipcMain.handle('plugins:add', (_e, input: PluginInput) => plugins.add(input))
+  ipcMain.handle('plugins:addFromCatalog', (_e, id: string, values: Record<string, string>) => plugins.addFromCatalog(id, values))
+  ipcMain.handle('plugins:update', (_e, id: string, input: PluginInput) => plugins.update(id, input))
+  ipcMain.handle('plugins:remove', (_e, id: string) => plugins.remove(id))
+  ipcMain.handle('plugins:setEnabled', (_e, id: string, on: boolean) => plugins.setEnabled(id, !!on))
+  ipcMain.handle('plugins:setToolPolicy', (_e, id: string, tool: string, policy: ToolPolicy) => plugins.setToolPolicy(id, tool, policy))
+  ipcMain.handle('plugins:reconnect', (_e, id: string) => plugins.reconnect(id))
+  ipcMain.handle('plugins:importCandidates', (_e, json?: string) => plugins.importCandidates(json))
+
+  // ---- IM ----
+  ipcMain.handle('im:extensions', () => im.extensions())
+  ipcMain.handle('im:addExtension', (_e, input: ImExtensionInput) => im.addExtension(input))
+  ipcMain.handle('im:updateExtension', (_e, id: string, input: ImExtensionInput) => im.updateExtension(id, input))
+  ipcMain.handle('im:removeExtension', (_e, id: string) => im.removeExtension(id))
+  ipcMain.handle('im:setExtensionEnabled', (_e, id: string, on: boolean) => im.setExtensionEnabled(id, !!on))
+  ipcMain.handle('im:states', () => im.states())
+  ipcMain.handle('im:snapshot', (_e, tabId?: string) => im.snapshot(tabId))
+  ipcMain.handle('im:insert', (_e, text: string, opts?: { tabId?: string; replace?: boolean }) => im.insert(String(text), opts ?? {}))
+  ipcMain.handle('im:setAutoSuggest', (_e, tabId: string, on: boolean) => im.setAutoSuggest(tabId, !!on))
+  ipcMain.handle('im:suggest', async (_e, tabId?: string) => {
+    const snap = await im.snapshot(tabId)
+    if (snap) void runSuggest(snap)
+    return !!snap
+  })
 
   ipcMain.handle('permissions:check', () => permissionStatus())
   ipcMain.handle('permissions:request', async (_e, kind: 'accessibility' | 'screenRecording') => {
@@ -212,8 +405,33 @@ function registerIpc(): void {
   })
 }
 
+const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|ya?ml|xml|html?|css|js|jsx|ts|tsx|py|go|rs|java|kt|swift|rb|php|c|h|cpp|hpp|cs|sh|sql|toml|ini|log|env\.example)$/i
+const MEDIA: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+
+async function fileAttachment(path: string): Promise<Attachment> {
+  const name = path.split(/[\\/]/).pop() ?? path
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  const size = (await stat(path)).size
+  const base = { kind: 'file' as const, id: `file-${randomUUID()}`, label: name, name, size }
+  if (MEDIA[ext]) {
+    if (size > 20 * 1024 * 1024) throw new Error(`${name} 超过 20 MB，太大了。`)
+    return { ...base, mediaType: MEDIA[ext], data: (await readFile(path)).toString('base64') }
+  }
+  if (TEXT_EXT.test(name) || size < 512 * 1024) {
+    const buf = await readFile(path)
+    // Treat it as text unless it has NUL bytes.
+    if (!buf.subarray(0, 8000).includes(0)) {
+      const text = buf.toString('utf8')
+      return { ...base, mediaType: 'text/plain', text: text.length > 200000 ? `${text.slice(0, 200000)}\n…(已截断)` : text }
+    }
+  }
+  throw new Error(`${name} 不是文本、PDF 或图片，暂时不能附加。`)
+}
+
 app.whenReady().then(async () => {
   await store.init()
+  await Promise.all([history.init(), im.init()])
+  void plugins.init().catch((err) => console.error('plugins init failed', err))
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
@@ -241,6 +459,8 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll()
   helper.stop()
+  im.stop()
+  void plugins.shutdown()
 })
 
 app.on('window-all-closed', () => {

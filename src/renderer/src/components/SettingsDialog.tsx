@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { DeepSeekEffort, Effort, PermissionStatus, Settings, SettingsUpdate } from '@shared/types'
 
-const CLAUDE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']
-const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+import { CLAUDE_MODELS as MODELS, EFFORTS as EFFORT_LIST } from './Composer'
+
+const CLAUDE_MODELS = MODELS.map((m) => m.id)
+const EFFORTS: Effort[] = EFFORT_LIST.map((e) => e.id)
 const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro']
 const DEEPSEEK_EFFORTS: Array<{ value: DeepSeekEffort; label: string }> = [
   { value: 'none', label: '关闭思考' },
@@ -29,6 +31,7 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
   const [maxSteps, setMaxSteps] = useState(s.maxSteps)
   const [approval, setApproval] = useState(s.computerApproval)
   const [hideWin, setHideWin] = useState(s.hideWindowDuringComputerUse)
+  const [replyStyle, setReplyStyle] = useState(s.imReplyStyle ?? '')
   const [perm, setPerm] = useState<PermissionStatus | null>(null)
 
   useEffect(() => {
@@ -44,7 +47,8 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
       screenshotMaxEdge: maxEdge,
       maxSteps,
       computerApproval: approval,
-      hideWindowDuringComputerUse: hideWin
+      hideWindowDuringComputerUse: hideWin,
+      imReplyStyle: replyStyle
     })
     props.onClose()
   }
@@ -168,6 +172,16 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
             </label>
           </fieldset>
         )}
+        <h3>IM 回复</h3>
+        <label>
+          我平时怎么回消息（回复建议会照这个写）
+          <textarea
+            rows={3}
+            value={replyStyle}
+            placeholder="例如：简短、口语化，不用敬语；跟客户说话礼貌一点；中文聊天用中文回"
+            onChange={(e) => setReplyStyle(e.target.value)}
+          />
+        </label>
         <h3>电脑控制</h3>
         <label>
           确认方式

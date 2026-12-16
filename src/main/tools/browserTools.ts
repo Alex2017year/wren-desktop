@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { BrowserController } from '../browser/controller'
+import { normalizeUrl, type BrowserController } from '../browser/controller'
 import { defineTool, text, type ToolSpec } from './types'
 
 const ref = z.string().regex(/^e\d+$/).describe('Element ref from the latest browser_snapshot, e.g. "e12"')
@@ -132,6 +132,41 @@ export function browserTools(browser: BrowserController): ToolSpec[] {
       schema: z.object({}),
       describe: () => '前进',
       run: async () => text(`Now at ${await browser.forward()}`)
+    }),
+    defineTool({
+      name: 'browser_tabs',
+      group: 'browser',
+      description:
+        'List, open, switch or close tabs in the right panel. Browser tools act on the active web tab. ' +
+        'IM tabs (WhatsApp, Telegram…) are listed but are read with the im_* tools, not the browser tools.',
+      schema: z.object({
+        action: z.enum(['list', 'new', 'switch', 'close']),
+        url: z.string().optional().describe('For new: the URL to open'),
+        tab_id: z.string().optional().describe('For switch and close')
+      }),
+      describe: (i) => ({ list: '查看标签页', new: '新开标签页', switch: '切换标签页', close: '关闭标签页' })[i.action],
+      run: async (i) => {
+        if (i.action === 'new') {
+          const { tabId } = await browser.openTab(i.url ? normalizeUrl(i.url) : 'about:blank', true)
+          await browser.waitForLoad()
+          return text(`Opened tab ${tabId}.${i.url ? '\n\n' + (await snapshotText()) : ''}`)
+        }
+        if (i.action === 'switch' || i.action === 'close') {
+          if (!i.tab_id) throw new Error('tab_id is required')
+          const tab = browser.panelTabs.find((t) => t.id === i.tab_id)
+          if (!tab) throw new Error(`No tab ${i.tab_id}. Call browser_tabs with action=list.`)
+          if (i.action === 'close') {
+            await browser.closeTab(i.tab_id)
+            return text(`Closed ${i.tab_id}.`)
+          }
+          await browser.switchTab(i.tab_id)
+          return text(tab.kind === 'web' ? `Switched to ${i.tab_id}.\n\n${await snapshotText()}` : `Switched to ${i.tab_id}.`)
+        }
+        const lines = browser.panelTabs.map(
+          (t) => `${t.id}${t.active ? ' (active)' : ''} [${t.kind === 'im' ? 'IM' : t.kind === 'new' ? 'new tab' : 'web'}] ${t.title || '(untitled)'} ${t.url}`
+        )
+        return text(lines.join('\n') || 'No tabs open.')
+      }
     }),
     defineTool({
       name: 'browser_wait',

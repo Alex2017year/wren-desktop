@@ -2,13 +2,27 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AgentEvent,
   Attachment,
+  BrowserCommand,
+  BrowserHistoryEntry,
+  BrowserTabInfo,
+  CatalogEntry,
   Conversation,
   ConversationSummary,
+  ConvMode,
   HudState,
+  ImExtension,
+  ImExtensionInput,
+  ImportCandidate,
+  ImSnapshot,
+  ImSuggestions,
+  ImTabState,
   Part,
   PermissionStatus,
+  PluginInput,
+  PluginView,
   Settings,
-  SettingsUpdate
+  SettingsUpdate,
+  ToolPolicy
 } from '@shared/types'
 
 const on = <T>(channel: string, cb: (v: T) => void): (() => void) => {
@@ -26,9 +40,12 @@ const api = {
   conversations: {
     list: (): Promise<ConversationSummary[]> => ipcRenderer.invoke('conv:list'),
     get: (id: string): Promise<Conversation | undefined> => ipcRenderer.invoke('conv:get', id),
-    create: (): Promise<Conversation> => ipcRenderer.invoke('conv:new'),
+    create: (init?: { mode?: ConvMode; computerUse?: boolean; disabledPlugins?: string[] }): Promise<Conversation> =>
+      ipcRenderer.invoke('conv:new', init),
     remove: (id: string): Promise<void> => ipcRenderer.invoke('conv:delete', id),
-    setComputerUse: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('conv:setComputerUse', id, on)
+    setComputerUse: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('conv:setComputerUse', id, on),
+    setMode: (id: string, mode: ConvMode): Promise<void> => ipcRenderer.invoke('conv:setMode', id, mode),
+    setDisabledPlugins: (id: string, ids: string[]): Promise<void> => ipcRenderer.invoke('conv:setDisabledPlugins', id, ids)
   },
   agent: {
     send: (id: string, parts: Part[]): Promise<void> => ipcRenderer.invoke('agent:send', id, parts),
@@ -36,11 +53,54 @@ const api = {
     onEvent: (cb: (e: AgentEvent) => void) => on<AgentEvent>('agent:event', cb)
   },
   browser: {
-    attach: (webContentsId: number): Promise<void> => ipcRenderer.invoke('browser:attach', webContentsId),
+    attach: (tabId: string, webContentsId: number, kind: 'web' | 'im', extensionId?: string): Promise<void> =>
+      ipcRenderer.invoke('browser:attach', tabId, webContentsId, kind, extensionId),
+    detach: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:detach', tabId),
+    activate: (tabId: string): Promise<void> => ipcRenderer.invoke('browser:activate', tabId),
+    reportTabs: (tabs: BrowserTabInfo[]): Promise<void> => ipcRenderer.invoke('browser:tabs', tabs),
+    onCommand: (cb: (c: BrowserCommand) => void) => on<BrowserCommand>('browser:command', cb),
+    commandResult: (reqId: string, ok: boolean, value: unknown): void => ipcRenderer.send('browser:commandResult', reqId, ok, value),
+    history: (q?: string): Promise<BrowserHistoryEntry[]> => ipcRenderer.invoke('browser:history', q),
+    clearHistory: (): Promise<void> => ipcRenderer.invoke('browser:clearHistory'),
     pick: (): Promise<Attachment | null> => ipcRenderer.invoke('browser:pick'),
     cancelPick: (): Promise<void> => ipcRenderer.invoke('browser:cancelPick'),
-    pageAttachment: (): Promise<Attachment> => ipcRenderer.invoke('browser:pageAttachment'),
-    onOpenRequest: (cb: () => void) => on<void>('browser:open', cb)
+    pageAttachment: (): Promise<Attachment> => ipcRenderer.invoke('browser:pageAttachment')
+  },
+  files: {
+    pick: (): Promise<Attachment[]> => ipcRenderer.invoke('files:pick')
+  },
+  plugins: {
+    list: (): Promise<PluginView[]> => ipcRenderer.invoke('plugins:list'),
+    catalog: (): Promise<CatalogEntry[]> => ipcRenderer.invoke('plugins:catalog'),
+    add: (input: PluginInput): Promise<PluginView> => ipcRenderer.invoke('plugins:add', input),
+    addFromCatalog: (id: string, values: Record<string, string>): Promise<PluginView> =>
+      ipcRenderer.invoke('plugins:addFromCatalog', id, values),
+    update: (id: string, input: PluginInput): Promise<void> => ipcRenderer.invoke('plugins:update', id, input),
+    remove: (id: string): Promise<void> => ipcRenderer.invoke('plugins:remove', id),
+    setEnabled: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('plugins:setEnabled', id, on),
+    setToolPolicy: (id: string, tool: string, policy: ToolPolicy): Promise<void> =>
+      ipcRenderer.invoke('plugins:setToolPolicy', id, tool, policy),
+    reconnect: (id: string): Promise<void> => ipcRenderer.invoke('plugins:reconnect', id),
+    importCandidates: (json?: string): Promise<ImportCandidate[]> => ipcRenderer.invoke('plugins:importCandidates', json),
+    onChanged: (cb: (list: PluginView[]) => void) => on<PluginView[]>('plugins:changed', cb)
+  },
+  im: {
+    extensions: (): Promise<ImExtension[]> => ipcRenderer.invoke('im:extensions'),
+    addExtension: (input: ImExtensionInput): Promise<ImExtension> => ipcRenderer.invoke('im:addExtension', input),
+    updateExtension: (id: string, input: ImExtensionInput): Promise<void> => ipcRenderer.invoke('im:updateExtension', id, input),
+    removeExtension: (id: string): Promise<void> => ipcRenderer.invoke('im:removeExtension', id),
+    setExtensionEnabled: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('im:setExtensionEnabled', id, on),
+    states: (): Promise<ImTabState[]> => ipcRenderer.invoke('im:states'),
+    snapshot: (tabId?: string): Promise<ImSnapshot | null> => ipcRenderer.invoke('im:snapshot', tabId),
+    insert: (text: string, opts?: { tabId?: string; replace?: boolean }): Promise<{ tabId: string; chatTitle: string }> =>
+      ipcRenderer.invoke('im:insert', text, opts),
+    setAutoSuggest: (tabId: string, on: boolean): Promise<void> => ipcRenderer.invoke('im:setAutoSuggest', tabId, on),
+    suggest: (tabId?: string): Promise<boolean> => ipcRenderer.invoke('im:suggest', tabId),
+    onSnapshot: (cb: (s: ImSnapshot) => void) => on<ImSnapshot>('im:snapshot', cb),
+    onSuggestions: (cb: (s: ImSuggestions) => void) => on<ImSuggestions>('im:suggestions', cb),
+    onExtensions: (cb: (l: ImExtension[]) => void) => on<ImExtension[]>('im:extensions', cb),
+    onStates: (cb: (l: ImTabState[]) => void) => on<ImTabState[]>('im:states', cb),
+    onFocusTab: (cb: (tabId: string) => void) => on<string>('im:focusTab', cb)
   },
   permissions: {
     check: (): Promise<PermissionStatus> => ipcRenderer.invoke('permissions:check'),

@@ -1,8 +1,9 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Conversation, ConversationSummary, ProviderKind, Settings, SettingsUpdate } from '@shared/types'
+import { decrypt, encrypt, readJSON, writeJSON } from './util/files'
 
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5'
 
@@ -20,40 +21,12 @@ const DEFAULTS: StoredSettings = {
   screenshotMaxEdge: 1456,
   hideWindowDuringComputerUse: true,
   maxSteps: 60,
-  computerApproval: 'session'
+  computerApproval: 'session',
+  imReplyStyle: ''
 }
 
 function dataDir(): string {
   return app.getPath('userData')
-}
-
-async function readJSON<T>(path: string): Promise<T | undefined> {
-  try {
-    return JSON.parse(await fs.readFile(path, 'utf8')) as T
-  } catch {
-    return undefined
-  }
-}
-
-async function writeJSON(path: string, value: unknown): Promise<void> {
-  // Unique per call: concurrent writes to the same file must not share a temp file.
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`
-  await fs.writeFile(tmp, JSON.stringify(value), 'utf8')
-  await fs.rename(tmp, path)
-}
-
-function encrypt(secret: string): string {
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('Keychain encryption is not available')
-  return safeStorage.encryptString(secret).toString('base64')
-}
-
-function decrypt(blob?: string): string | undefined {
-  if (!blob) return undefined
-  try {
-    return safeStorage.decryptString(Buffer.from(blob, 'base64'))
-  } catch {
-    return undefined
-  }
 }
 
 export class Store {
@@ -107,7 +80,8 @@ export class Store {
       screenshotMaxEdge: s.screenshotMaxEdge,
       hideWindowDuringComputerUse: s.hideWindowDuringComputerUse,
       maxSteps: s.maxSteps,
-      computerApproval: s.computerApproval
+      computerApproval: s.computerApproval,
+      imReplyStyle: s.imReplyStyle ?? ''
     }
   }
 
@@ -130,6 +104,7 @@ export class Store {
     if (update.hideWindowDuringComputerUse !== undefined) s.hideWindowDuringComputerUse = update.hideWindowDuringComputerUse
     if (update.maxSteps) s.maxSteps = Math.min(300, Math.max(1, update.maxSteps))
     if (update.computerApproval) s.computerApproval = update.computerApproval
+    if (typeof update.imReplyStyle === 'string') s.imReplyStyle = update.imReplyStyle.slice(0, 2000)
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()
   }
@@ -144,18 +119,34 @@ export class Store {
     return readJSON<Conversation>(join(this.convDir, `${id}.json`))
   }
 
-  newConversation(): Conversation {
+  newConversation(init: Partial<Pick<Conversation, 'mode' | 'computerUse' | 'disabledPlugins' | 'title'>> = {}): Conversation {
     const now = Date.now()
-    return { id: randomUUID(), title: '新对话', createdAt: now, updatedAt: now, messages: [], computerUse: false }
+    return {
+      id: randomUUID(),
+      title: '新对话',
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+      computerUse: false,
+      mode: 'work',
+      disabledPlugins: [],
+      ...init
+    }
+  }
+
+  get dataDir(): string {
+    return dataDir()
   }
 
   async saveConversation(conv: Conversation): Promise<void> {
     conv.updatedAt = Date.now()
     await writeJSON(join(this.convDir, `${conv.id}.json`), conv)
-    await this.updateIndex((index) => [
-      ...index.filter((c) => c.id !== conv.id),
-      { id: conv.id, title: conv.title, updatedAt: conv.updatedAt }
-    ])
+    await this.updateIndex((index) => {
+      const next = index.filter((c) => c.id !== conv.id)
+      // A conversation joins the sidebar list once it has a message.
+      if (conv.messages.length) next.push({ id: conv.id, title: conv.title, updatedAt: conv.updatedAt })
+      return next
+    })
   }
 
   async deleteConversation(id: string): Promise<void> {
