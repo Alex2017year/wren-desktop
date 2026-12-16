@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { DeepSeekEffort, Effort, PermissionStatus, Settings, SettingsUpdate } from '@shared/types'
+import type { KnowledgeFolder, DeepSeekEffort, Effort, PermissionStatus, Settings, SettingsUpdate } from '@shared/types'
 
 import { CLAUDE_MODELS as MODELS, EFFORTS as EFFORT_LIST } from './Composer'
 
@@ -214,6 +214,8 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
             onChange={(e) => setReplyStyle(e.target.value)}
           />
         </label>
+        <h3>知识源</h3>
+        <KnowledgeSection />
         <h3>浏览器</h3>
         <label className="check">
           <input type="checkbox" checked={fillOnly} onChange={(e) => setFillOnly(e.target.checked)} />
@@ -311,6 +313,55 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
           </button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Folders the user lets Wren read for 有据回复. Changes apply at once, not on save. */
+function KnowledgeSection(): React.JSX.Element {
+  const [folders, setFolders] = useState<KnowledgeFolder[]>([])
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    void window.wren.knowledge.list().then(setFolders)
+    return window.wren.knowledge.onChanged(setFolders)
+  }, [])
+  const run = async (fn: () => Promise<unknown>): Promise<void> => {
+    setErr('')
+    try {
+      await fn()
+    } catch (e) {
+      setErr(String((e as Error).message).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    }
+  }
+  return (
+    <div className="knowledge">
+      <div className="hint">有据回复只读这里列出的文件夹：Markdown、文本、CSV、JSON、HTML 和 Word（.docx）。PDF 暂时读不了。文件只在本机读取，起草时只把找到的几段发给模型。</div>
+      {folders.map((f) => (
+        <div key={f.id} className="kf">
+          <label className="check-row">
+            <input type="checkbox" checked={f.enabled} onChange={(e) => void run(() => window.wren.knowledge.setEnabled(f.id, e.target.checked))} />
+            <b>{f.name}</b>
+          </label>
+          <span className="kf-path" title={f.path}>{f.path}</span>
+          <span className="kf-stats">
+            {f.stats
+              ? f.stats.error
+                ? `读取出错：${f.stats.error}`
+                : `${f.stats.files} 个文件，${f.stats.passages} 段${f.stats.skipped ? `，跳过 ${f.stats.skipped} 个` : ''}`
+              : '正在读取…'}
+          </span>
+          <button type="button" className="btn small" onClick={() => void run(() => window.wren.knowledge.refresh(f.id))}>
+            重新读取
+          </button>
+          <button type="button" className="btn small danger" onClick={() => void run(() => window.wren.knowledge.remove(f.id))}>
+            移除
+          </button>
+        </div>
+      ))}
+      <button type="button" className="btn small" onClick={() => void run(() => window.wren.knowledge.add())}>
+        添加文件夹…
+      </button>
+      {err && <div className="error-text">{err}</div>}
     </div>
   )
 }

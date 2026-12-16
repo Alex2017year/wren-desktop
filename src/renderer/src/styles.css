@@ -308,6 +308,67 @@ body.resizing webview { pointer-events: none; }
 .suggestion > span:first-child { flex: 1; white-space: pre-wrap; }
 .suggestion:hover { border-color: var(--accent); }
 .suggestion-act { color: var(--accent); font-size: 12px; flex: none; display: grid; place-items: center; min-height: 19px; }
+.assist.tall { max-height: 62%; }
+.assist-head .seg { margin: 0; }
+.assist-head .seg button { padding: 3px 10px; font-size: 12.5px; }
+.assist-note.good { color: var(--ok); }
+
+/* ---------- 有据回复 ---------- */
+.grounded { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; font-size: 13px; }
+.g-ask { display: flex; gap: 6px; }
+.g-ask input, .g-reject input { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 8px; padding: 5px 9px; font-size: 12.5px; outline: none; }
+.g-ask input:focus, .g-reject input:focus { border-color: var(--accent); }
+.g-read { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.g-ms { color: var(--faint); }
+.g-gate { border-radius: 9px; padding: 7px 10px; border: 1px solid var(--border); }
+.g-gate.ok { border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.g-gate.bad { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.g-gate-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; }
+.g-gate.ok .g-gate-head { color: var(--ok); }
+.g-gate.bad .g-gate-head { color: var(--bad); }
+.g-issue { font-size: 12px; margin-top: 3px; padding-left: 20px; }
+.g-issue.block { color: var(--bad); }
+.g-issue.warn { color: var(--warn); }
+.g-follow { align-self: flex-start; }
+.g-draft { width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 13px; line-height: 1.55; resize: vertical; outline: none; }
+.g-draft:focus { border-color: var(--accent); }
+.g-section { display: flex; flex-direction: column; gap: 5px; }
+.g-h { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+.g-claim { display: flex; align-items: flex-start; gap: 7px; line-height: 1.5; }
+.g-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-top: 7px; flex: none; }
+.g-claim.unsupported .g-dot { background: var(--warn); }
+.g-claim.blocked .g-dot { background: var(--bad); }
+.g-claim-body { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.g-claim-issue { font-size: 11.5px; color: var(--bad); }
+.g-claim.unsupported .g-claim-issue { color: var(--warn); }
+.g-reject { display: flex; gap: 6px; }
+.g-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; flex: none; }
+.g-chip { border: 1px solid var(--border); background: var(--surface); border-radius: 6px; padding: 0 6px; font-size: 11px; line-height: 18px; color: var(--accent); font-family: ui-monospace, Menlo, monospace; }
+.g-chip.on { background: var(--accent-soft); border-color: var(--accent); }
+.g-chip.gone { text-decoration: line-through; color: var(--faint); }
+.g-chip.static { cursor: default; }
+.g-link { border: 0; background: none; color: var(--muted); font-size: 11.5px; padding: 0 2px; }
+.g-link:hover { color: var(--accent); }
+.g-rejected { font-size: 11.5px; color: var(--warn); }
+.g-missing, .g-conflict { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12.5px; }
+.g-missing span, .g-conflict span:last-child { color: var(--muted); }
+.g-card { border: 1px solid var(--border); background: var(--bg); border-radius: 9px; padding: 6px 8px; }
+.g-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.g-card.gone { opacity: 0.55; }
+.g-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.g-card-head .icon { width: 22px; height: 22px; }
+.g-card-label { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-lines { font-size: 11px; color: var(--faint); flex: none; }
+.g-excerpt { font-size: 12px; color: var(--muted); line-height: 1.5; margin-top: 3px; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.g-card.on .g-excerpt { -webkit-line-clamp: unset; }
+.g-banner { border-radius: 9px; padding: 8px 10px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
+.g-banner.bad { background: color-mix(in srgb, var(--bad) 10%, transparent); color: var(--bad); }
+.g-banner.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--text); }
+.g-banner .btn { align-self: flex-start; }
+.g-new { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+.g-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.g-foot { display: flex; justify-content: flex-end; }
+.g-metrics { font-size: 11.5px; color: var(--faint); }
 
 /* ---------- modals and pages ---------- */
 .modal-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.28); display: grid; place-items: center; z-index: 30; }
@@ -432,3 +493,12 @@ html.overlay-root { background: transparent; }
 .companion-label { position: absolute; left: 26px; top: -6px; white-space: nowrap; font-size: 13px; font-weight: 600; color: #fff; background: rgba(30, 27, 25, 0.92); padding: 4px 9px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); }
 @keyframes companion-pop { 0% { transform: scale(1.8); opacity: 0; } 60% { opacity: 1; } 100% { transform: scale(1); } }
 .error-text { color: var(--bad); font-size: 13px; margin: 6px 0 0; }
+
+/* ---------- knowledge sources (settings) ---------- */
+.knowledge { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.knowledge .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.kf { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 8px; align-items: center; width: 100%; border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px; box-sizing: border-box; }
+.kf .check-row { grid-column: 1; }
+.kf-path { grid-column: 1; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kf-stats { grid-column: 1; font-size: 12px; color: var(--muted); }
+.kf .btn { grid-row: 1 / span 3; }

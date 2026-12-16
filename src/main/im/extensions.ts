@@ -274,9 +274,14 @@ export function focusInputScript(selectors: ImSelectors | undefined, replace: bo
 export function inputTextScript(selectors: ImSelectors | undefined): string {
   return `(() => {
   const sels = ${JSON.stringify(selectors?.input ?? [])}
+  const visible = (e) => e && e.getClientRects().length > 0
+  const editable = (e) => e && (e.isContentEditable || e.tagName === 'TEXTAREA' || e.tagName === 'INPUT')
   let el = null
-  for (const s of sels) { try { el = [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).pop(); if (el) break } catch (e) {} }
-  el = el || document.activeElement
+  for (const s of sels) { try { el = [...document.querySelectorAll(s)].filter(visible).pop(); if (el) break } catch (e) {} }
+  if (!el) {
+    const a = document.activeElement
+    el = editable(a) ? a : [...document.querySelectorAll('[contenteditable="true"],textarea')].filter(visible).pop() || null
+  }
   return el ? (el.value !== undefined ? el.value : el.innerText || '') : ''
 })()`
 }
