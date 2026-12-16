@@ -22,6 +22,7 @@ const DEFAULTS: StoredSettings = {
   hideWindowDuringComputerUse: true,
   maxSteps: 60,
   computerApproval: 'session',
+  browserFillOnly: false,
   imReplyStyle: ''
 }
 
@@ -81,6 +82,7 @@ export class Store {
       hideWindowDuringComputerUse: s.hideWindowDuringComputerUse,
       maxSteps: s.maxSteps,
       computerApproval: s.computerApproval,
+      browserFillOnly: s.browserFillOnly ?? false,
       imReplyStyle: s.imReplyStyle ?? ''
     }
   }
@@ -104,6 +106,7 @@ export class Store {
     if (update.hideWindowDuringComputerUse !== undefined) s.hideWindowDuringComputerUse = update.hideWindowDuringComputerUse
     if (update.maxSteps) s.maxSteps = Math.min(300, Math.max(1, update.maxSteps))
     if (update.computerApproval) s.computerApproval = update.computerApproval
+    if (typeof update.browserFillOnly === 'boolean') s.browserFillOnly = update.browserFillOnly
     if (typeof update.imReplyStyle === 'string') s.imReplyStyle = update.imReplyStyle.slice(0, 2000)
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()

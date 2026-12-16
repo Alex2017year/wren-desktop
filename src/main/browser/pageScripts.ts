@@ -72,6 +72,36 @@ function wrenName(el) {
   if (el.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(el.type)) return wrenClean(el.value, 120);
   return wrenClean(el.innerText || el.textContent, 120);
 }
+// Fill-only mode: does acting on this element submit, save or send something? Returns why, or ''.
+// Over-matching is the safe side: a blocked click only means the user presses it themselves.
+var WREN_SUBMIT_ZH = /提交|保存|发送|发布|批准|审批|通过|驳回|拒绝|删除|下单|支付|付款|转账|确认|确定|完成/;
+var WREN_SUBMIT_EN = /\b(submit|save|send|post|publish|confirm|approve|reject|decline|delete|remove|pay|transfer|place order|checkout|check out|apply|create|update|finish)\b/i;
+function wrenSubmitReason(el) {
+  if (!el || el.nodeType !== 1) return '';
+  var b = (el.closest && el.closest('button, input[type=submit], input[type=image], input[type=button], a[href], [role=button], [role=link], [role=menuitem]')) || el;
+  var t = b.tagName.toLowerCase();
+  if (t === 'input') {
+    var ty = (b.getAttribute('type') || '').toLowerCase();
+    if (ty === 'submit' || ty === 'image') return 'it submits its form';
+  }
+  if (t === 'button' && (b.getAttribute('type') || 'submit').toLowerCase() === 'submit' && (b.form || b.getAttribute('form'))) {
+    return 'it submits its form';
+  }
+  var role = wrenRole(b);
+  if (role !== 'button' && role !== 'link' && role !== 'menuitem' && !b.hasAttribute('onclick')) return '';
+  var n = wrenName(b);
+  if (n && n.length <= 40 && (WREN_SUBMIT_ZH.test(n) || WREN_SUBMIT_EN.test(n))) return 'its label "' + n + '" reads as submitting, saving or sending';
+  return '';
+}
+function wrenFieldValue(el) {
+  var t = el.tagName.toLowerCase(), ty = (el.getAttribute('type') || '').toLowerCase();
+  if (t === 'input' && (ty === 'checkbox' || ty === 'radio')) return el.checked ? 'checked' : 'unchecked';
+  if (el.getAttribute('aria-checked')) return el.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked';
+  if (t === 'input' && ty === 'password') return el.value ? '••••' : '';
+  if (t === 'select') return Array.prototype.map.call(el.selectedOptions || [], function (o) { return wrenClean(o.textContent, 80); }).join(', ');
+  if (t === 'input' || t === 'textarea') return wrenClean(el.value, 300);
+  return wrenClean(el.innerText || el.textContent, 300);
+}
 function wrenIsInteractive(el) {
   var t = el.tagName.toLowerCase();
   if (t === 'a' && el.hasAttribute('href')) return true;
@@ -88,7 +118,7 @@ function wrenIsInteractive(el) {
 `
 
 /** Returns { url, title, snapshot, total, truncated, scroll } */
-export function snapshotScript(opts: { offset?: number; maxChars?: number }): string {
+export function snapshotScript(opts: { offset?: number; maxChars?: number; fillOnly?: boolean }): string {
   return `(function (opts) {
 ${COMMON}
 var LANDMARKS = { nav:'navigation', main:'main', header:'banner', footer:'contentinfo', form:'form', dialog:'dialog',
@@ -140,6 +170,8 @@ function visit(el, depth) {
     }
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') s += ' [disabled]';
     if (el.getAttribute('aria-expanded')) s += ' [expanded=' + el.getAttribute('aria-expanded') + ']';
+    if (opts.fillOnly && wrenSubmitReason(el)) s += ' [submit: left to the user]';
+    if (W.filled && W.filled[el.getAttribute('data-wren-ref')]) s += ' [filled by you]';
     line(depth, s + off);
     // links and buttons rarely hide more controls inside; still walk for menus and rich cards
     if (tag !== 'select' && tag !== 'input' && tag !== 'textarea') walk(el, depth + 1);
@@ -203,6 +235,50 @@ if (selectAll) {
 return { ok: true, tag: el.tagName.toLowerCase() };
 })(${JSON.stringify(ref)}, ${JSON.stringify(selectAll)})`
 }
+
+/** Fill-only mode: whether clicking this ref would submit, save or send. { reason, role } or { error }. */
+export function submitReasonScript(ref: string): string {
+  return `(function (ref) {
+${COMMON}
+var el = wrenFind(ref);
+if (!el) return { error: 'No element with ref ' + ref + '. Take a new snapshot; the page may have changed.' };
+return { reason: wrenSubmitReason(el), role: wrenRole(el) };
+})(${JSON.stringify(ref)})`
+}
+
+/** Fill-only mode: whether the focused element would submit on Space. { reason } */
+export const ACTIVE_SUBMIT_SCRIPT = `(function () {
+${COMMON}
+var el = document.activeElement;
+return { reason: el && el !== document.body ? wrenSubmitReason(el) : '' };
+})()`
+
+/** Fill-only mode: remembers a field the agent changed and outlines it so the user can review it. */
+export function markFilledScript(ref: string): string {
+  return `(function (ref) {
+${COMMON}
+var el = wrenFind(ref);
+if (!el) return { ok: false };
+W.filled = W.filled || {};
+W.filled[ref] = { name: wrenName(el), role: wrenRole(el) };
+el.setAttribute('data-wren-filled', '');
+el.style.setProperty('outline', '2px solid #f59e0b', 'important');
+el.style.setProperty('outline-offset', '1px', 'important');
+return { ok: true };
+})(${JSON.stringify(ref)})`
+}
+
+/** Fill-only mode: the fields the agent changed on this page, with what they hold now. */
+export const FILLED_FIELDS_SCRIPT = `(function () {
+${COMMON}
+var out = [];
+var filled = W.filled || {};
+Object.keys(filled).forEach(function (ref) {
+  var el = wrenFind(ref);
+  out.push({ ref: ref, name: filled[ref].name, role: filled[ref].role, value: el ? wrenFieldValue(el) : null });
+});
+return { url: location.href, title: document.title, fields: out };
+})()`
 
 export function selectOptionScript(ref: string, values: string[]): string {
   return `(function (ref, values) {

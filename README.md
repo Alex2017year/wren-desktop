@@ -33,6 +33,7 @@
   - **选取元素**：点按钮后在网页上点一下，那个元素的结构化信息（标签、role、可读名称、CSS 选择器、属性、outerHTML、位置）加上一张裁剪截图会作为附件放进输入框。
   - **附加整页**：把页面正文作为附件。
   - 模型通过工具操作浏览器：`browser_snapshot` 返回带 `[ref=e12]` 的可访问性树，再用 `browser_click / type / select_option / press_key / scroll / hover / read_text / screenshot / navigate / back / forward / wait` 按 ref 操作。点击和输入走 Electron 的可信输入事件（`sendInputEvent` / `insertText`），不是 JS 模拟点击。
+  - **只填模式**（设置 → 浏览器，默认关）：让 AI 代填后台表单、由你审核提交。打开后，点击“提交 / 保存 / 发送 / 确认 / 删除”这类按钮（表单的 submit 按钮，或名字像提交的按钮和链接）、按回车、在聚焦的提交按钮上按空格，都会被浏览器工具拒绝；模型改过的输入框、下拉框和勾选框会描上黄框，`browser_filled_fields` 列出它填了什么。按名字判断提交是尽量多拦，拦错了由你自己点；它只管右侧浏览器的工具，不管“电脑控制”的鼠标点击。
 - **电脑控制**（每个对话单独开关，默认关）：
   - Claude 新模型用官方 `computer_toolset_20260801`（17 个动作：截图、放大、各种点击、拖动、滚动、输入、按键、按住、等待等）；其他模型用一个等价的 `computer` 工具。
   - 原生应用优先走 Accessibility：`mac_ax_tree` 读出当前应用窗口的控件树（每个控件有 ref 和截图坐标），`mac_ax_action` 按 ref 点按钮、填文本框、聚焦等；`mac_open_app`、`mac_list_apps`。

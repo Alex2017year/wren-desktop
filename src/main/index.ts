@@ -156,6 +156,7 @@ const runner = new AgentRunner({
       platform: process.platform,
       mode: conv.mode ?? 'work',
       browser: !off.includes(BUILTIN_BROWSER),
+      browserFillOnly: store.getSettings().browserFillOnly,
       im: !off.includes(BUILTIN_IM),
       plugins: plugins.activeSummaries(off).map((p) => `${p.name} (${p.prefix}*)${p.description ? `: ${p.description}` : ''}`)
     })
@@ -179,6 +180,7 @@ browser.command = (cmd) =>
     send('browser:command', { ...cmd, reqId } as BrowserCommand)
   })
 browser.onVisit = (v) => history.visit(v)
+browser.fillOnly = () => store.getSettings().browserFillOnly
 
 // ---- IM: live chat, focus requests, auto-suggest. ----
 im.on('snapshot', (s: ImSnapshot) => send('im:snapshot', s))

@@ -32,6 +32,7 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
   const [approval, setApproval] = useState(s.computerApproval)
   const [hideWin, setHideWin] = useState(s.hideWindowDuringComputerUse)
   const [replyStyle, setReplyStyle] = useState(s.imReplyStyle ?? '')
+  const [fillOnly, setFillOnly] = useState(s.browserFillOnly ?? false)
   const [perm, setPerm] = useState<PermissionStatus | null>(null)
 
   useEffect(() => {
@@ -48,6 +49,7 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
       maxSteps,
       computerApproval: approval,
       hideWindowDuringComputerUse: hideWin,
+      browserFillOnly: fillOnly,
       imReplyStyle: replyStyle
     })
     props.onClose()
@@ -181,6 +183,11 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
             placeholder="例如：简短、口语化，不用敬语；跟客户说话礼貌一点；中文聊天用中文回"
             onChange={(e) => setReplyStyle(e.target.value)}
           />
+        </label>
+        <h3>浏览器</h3>
+        <label className="check">
+          <input type="checkbox" checked={fillOnly} onChange={(e) => setFillOnly(e.target.checked)} />
+          只填模式：AI 只填表单，不点提交、保存、发送，也不按回车；填过的字段会描黄框，由我检查后自己提交
         </label>
         <h3>电脑控制</h3>
         <label>

@@ -110,6 +110,8 @@ export interface Settings {
   maxSteps: number
   /** 'session': ask once per turn before the first computer action. 'every': ask before every computer action. */
   computerApproval: 'session' | 'every'
+  /** Browser fill-only mode: the agent fills in forms but never submits; the user reviews and submits. */
+  browserFillOnly: boolean
   /** How the user likes their IM replies written (tone, length, language). Used for reply suggestions. */
   imReplyStyle: string
 }
@@ -123,6 +125,7 @@ export interface SettingsUpdate {
   hideWindowDuringComputerUse?: boolean
   maxSteps?: number
   computerApproval?: Settings['computerApproval']
+  browserFillOnly?: boolean
   imReplyStyle?: string
 }
 
