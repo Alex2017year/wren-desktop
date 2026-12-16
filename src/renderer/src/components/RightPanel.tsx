@@ -6,6 +6,9 @@ import { GroundedPanel } from './GroundedPanel'
 import { DeckPanel } from './DeckPanel'
 import { SopPanel } from './SopPanel'
 import {
+  IconArrowUp,
+  IconChat,
+  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconCollapse,
@@ -13,12 +16,14 @@ import {
   IconGlobe,
   IconInsert,
   IconMore,
+  IconOpenOut,
   IconPage,
   IconPanelRight,
   IconPlus,
   IconReload,
   IconSearch,
   IconSparkle,
+  IconStop,
   IconTarget,
   IconX
 } from './icons'
@@ -73,6 +78,10 @@ export const RightPanel = forwardRef<
     onActiveImTab: (tabId: string | null) => void
     conv: { id: string; title: string } | null
     onUseSop: (entry: SopEntry, text: string) => void
+    /** Full-screen view: the floating box sends to the open conversation. */
+    onAsk: (text: string) => void
+    onStop: () => void
+    peek: AskPeek
   }
 >(function RightPanel(props, ref) {
   const [sopRequest, setSopRequest] = useState(0)
@@ -194,11 +203,19 @@ export const RightPanel = forwardRef<
     if (!tabs.some((t) => t.kind === 'im')) props.onActiveImTab(null)
   }, [tabs])
 
+  const activeTab = tabs.find((t) => t.id === active)
   const extOf = (t: Tab): ImExtension | undefined => props.imExtensions.find((e) => e.id === t.extensionId)
 
   return (
-    <aside className="panel">
+    <aside className={`panel ${props.expanded ? 'full' : ''}`}>
       <div className="panel-tabs drag">
+        {props.expanded && (
+          <button className="chat-tab" onClick={props.onToggleExpand} title="回到对话">
+            <IconChat size={15} />
+            <span>聊天</span>
+            <IconChevronRight size={14} />
+          </button>
+        )}
         <div className="tab-strip">
           {tabs.map((t) => {
             const ext = extOf(t)
@@ -252,12 +269,21 @@ export const RightPanel = forwardRef<
             <IconPlus size={15} />
           </button>
         </div>
-        <button className="icon" title={props.expanded ? '还原' : '放大面板'} onClick={props.onToggleExpand}>
-          {props.expanded ? <IconCollapse size={16} /> : <IconExpand size={16} />}
-        </button>
-        <button className="icon" title="收起面板（⌘\）" onClick={props.onClose}>
-          <IconPanelRight size={17} />
-        </button>
+        {props.expanded ? (
+          <button className="pill-btn" onClick={props.onToggleExpand} title="还原成侧栏">
+            <IconCollapse size={14} />
+            退出全屏视图
+          </button>
+        ) : (
+          <>
+            <button className="icon" title="全屏视图" onClick={props.onToggleExpand}>
+              <IconExpand size={16} />
+            </button>
+            <button className="icon" title="收起面板（⌘\）" onClick={props.onClose}>
+              <IconPanelRight size={17} />
+            </button>
+          </>
+        )}
       </div>
 
       <div className="panel-body">
@@ -288,7 +314,17 @@ export const RightPanel = forwardRef<
                 <SopPanel conv={props.conv} request={sopRequest} onUse={props.onUseSop} />
               </div>
             )
-          if (t.kind === 'web') return <WebTab key={t.id} tab={t} hidden={!isActive} onUpdate={(p) => update(t.id, p)} onAttach={props.onAttach} />
+          if (t.kind === 'web')
+            return (
+              <WebTab
+                key={t.id}
+                tab={t}
+                hidden={!isActive}
+                onUpdate={(p) => update(t.id, p)}
+                onAttach={props.onAttach}
+                onAsk={() => window.dispatchEvent(new CustomEvent(props.expanded ? 'wren:float-focus' : 'wren:composer-focus'))}
+              />
+            )
           return (
             <ImTab
               key={t.id}
@@ -304,9 +340,101 @@ export const RightPanel = forwardRef<
           )
         })}
       </div>
+      {props.expanded && (activeTab?.kind === 'web' || activeTab?.kind === 'new') && (
+        <FloatAsk peek={props.peek} onAsk={props.onAsk} onStop={props.onStop} onOpenChat={props.onToggleExpand} />
+      )}
     </aside>
   )
 })
+
+export interface AskPeek {
+  running: boolean
+  /** The newest reply's text, streaming or done. */
+  reply: string
+  /** What's waiting to go with the next message (pages, picked elements…). */
+  pending: string[]
+}
+
+/** The "使用 Wren 工作" box floating over a page in the full-screen view, as in the ChatGPT app. */
+function FloatAsk(props: { peek: AskPeek; onAsk: (text: string) => void; onStop: () => void; onOpenChat: () => void }): React.JSX.Element {
+  const [text, setText] = useState('')
+  const [asked, setAsked] = useState('')
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const { running, reply, pending } = props.peek
+
+  useEffect(() => {
+    const focus = (): void => box.current?.focus()
+    window.addEventListener('wren:float-focus', focus)
+    return () => window.removeEventListener('wren:float-focus', focus)
+  }, [])
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+  }, [text])
+
+  const submit = (): void => {
+    const v = text.trim()
+    if (!v || running) return
+    props.onAsk(v)
+    setAsked(v)
+    setOpen(true)
+    setText('')
+  }
+
+  return (
+    <div className="float-ask">
+      {open && asked && (
+        <div className="float-peek">
+          <div className="float-peek-head">
+            <span className="float-peek-q">{asked}</span>
+            <button className="icon tiny" onClick={() => setOpen(false)} title="收起">
+              <IconX size={13} />
+            </button>
+          </div>
+          <div className="float-peek-body">{reply || (running ? <span className="muted">Wren 正在处理…</span> : <span className="muted">没有文字回复</span>)}</div>
+          <button className="link" onClick={props.onOpenChat}>
+            在对话里查看
+          </button>
+        </div>
+      )}
+      <div className="float-box">
+        {pending.length > 0 && (
+          <div className="float-pending" title={pending.join('\n')}>
+            <IconPage size={13} />
+            会带上 {pending.length > 1 ? `${pending.length} 个附件` : pending[0]}
+          </div>
+        )}
+        <div className="float-row">
+          <textarea
+            ref={box}
+            rows={1}
+            value={text}
+            placeholder="使用 Wren 工作"
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                submit()
+              }
+            }}
+          />
+          {running ? (
+            <button className="float-send stop" onClick={props.onStop} title="停止">
+              <IconStop size={14} />
+            </button>
+          ) : (
+            <button className="float-send" disabled={!text.trim()} onClick={submit} title="发送（Enter）">
+              <IconArrowUp size={16} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
 
 const QUICK_SITES = [
   { title: 'Google', url: 'https://www.google.com', glyph: 'G', color: '#4c8bf5' },
@@ -451,7 +579,7 @@ function NewTabPage(props: {
           )}
           {recent.slice(0, 8).map((h) => (
             <button key={h.url} className="rec" onClick={() => props.onOpen(h.url)}>
-              <span className="rec-icon">{h.favicon ? <img src={h.favicon} /> : <IconGlobe size={16} />}</span>
+              <span className="rec-icon plain">{h.favicon ? <img src={h.favicon} /> : <IconGlobe size={16} />}</span>
               <span className="rec-text">
                 <span>{h.title || h.url}</span>
                 <span className="muted">{safeHost(h.url)}</span>
@@ -462,6 +590,20 @@ function NewTabPage(props: {
       </div>
     </div>
   )
+}
+
+/** What the address pill shows while not editing: the host and path, without the scheme. */
+export function prettyUrl(u: string): string {
+  if (!u || u === 'about:blank') return ''
+  try {
+    const x = new URL(u)
+    if (!/^https?:$/.test(x.protocol)) return u
+    const host = x.host.replace(/^www\./, '')
+    const path = x.pathname === '/' ? '' : decodeURIComponent(x.pathname)
+    return host + path
+  } catch {
+    return u
+  }
 }
 
 function safeHost(u: string): string {
@@ -549,7 +691,7 @@ function useWebview(
   return { ref, loading, canBack, canFwd, error, setError }
 }
 
-function WebTab(props: { tab: Tab; hidden: boolean; onUpdate: (p: Partial<Tab>) => void; onAttach: (a: Attachment) => void }): React.JSX.Element {
+function WebTab(props: { tab: Tab; hidden: boolean; onUpdate: (p: Partial<Tab>) => void; onAttach: (a: Attachment) => void; onAsk: () => void }): React.JSX.Element {
   const { tab } = props
   const w = useWebview(tab, 'web', props.onUpdate)
   const [input, setInput] = useState(tab.url)
@@ -589,40 +731,59 @@ function WebTab(props: { tab: Tab; hidden: boolean; onUpdate: (p: Partial<Tab>) 
 
   return (
     <div className={`tabpane ${props.hidden ? 'hidden' : ''}`}>
-      <div className="nav-row">
-        <button className="icon" disabled={!w.canBack} onClick={() => w.ref.current?.goBack()} title="后退">
-          <IconChevronLeft size={17} />
+      <div className="nav-row web-row">
+        <div className="nav-group">
+          <button className="icon" disabled={!w.canBack} onClick={() => w.ref.current?.goBack()} title="后退">
+            <IconChevronLeft size={17} />
+          </button>
+          <button className="icon" disabled={!w.canFwd} onClick={() => w.ref.current?.goForward()} title="前进">
+            <IconChevronRight size={17} />
+          </button>
+          <span className="nav-sep" />
+          <button className="icon" onClick={() => (w.loading ? w.ref.current?.stop() : w.ref.current?.reload())} title={w.loading ? '停止' : '刷新'}>
+            {w.loading ? <IconX size={15} /> : <IconReload size={15} />}
+          </button>
+        </div>
+        <button
+          className="pill-btn ask-btn"
+          onClick={() => void attachPage().then(props.onAsk)}
+          title="把这一页带进对话，再问 Wren"
+        >
+          <IconSparkle size={14} />
+          问 Wren
         </button>
-        <button className="icon" disabled={!w.canFwd} onClick={() => w.ref.current?.goForward()} title="前进">
-          <IconChevronRight size={17} />
-        </button>
-        <button className="icon" onClick={() => (w.loading ? w.ref.current?.stop() : w.ref.current?.reload())} title={w.loading ? '停止' : '刷新'}>
-          {w.loading ? <IconX size={15} /> : <IconReload size={15} />}
-        </button>
-        <input
-          className="url"
-          value={input}
-          spellCheck={false}
-          onFocus={(e) => {
-            setEditing(true)
-            e.target.select()
-          }}
-          onBlur={() => setEditing(false)}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && input.trim() && !e.nativeEvent.isComposing) {
-              void w.ref.current?.loadURL(toUrl(input))
-              ;(e.target as HTMLInputElement).blur()
-            }
-            if (e.key === 'Escape') {
+        <div className={`url-pill ${editing ? 'editing' : ''}`}>
+          <button className={`icon tiny ${picking ? 'on' : ''}`} onClick={() => void pick()} title={picking ? '点选页面元素…（Esc 取消）' : '选取元素，附加到对话'}>
+            <IconTarget size={15} />
+          </button>
+          <input
+            className="url"
+            value={editing ? input : prettyUrl(tab.url)}
+            spellCheck={false}
+            placeholder="搜索或输入网址"
+            onFocus={(e) => {
+              setEditing(true)
               setInput(tab.url)
-              ;(e.target as HTMLInputElement).blur()
-            }
-          }}
-        />
-        <button className={`icon ${picking ? 'on' : ''}`} onClick={() => void pick()} title={picking ? '点选页面元素…（Esc 取消）' : '选取元素，附加到对话'}>
-          <IconTarget size={16} />
-        </button>
+              const el = e.target
+              requestAnimationFrame(() => el.select())
+            }}
+            onBlur={() => setEditing(false)}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && input.trim() && !e.nativeEvent.isComposing) {
+                void w.ref.current?.loadURL(toUrl(input))
+                ;(e.target as HTMLInputElement).blur()
+              }
+              if (e.key === 'Escape') {
+                setInput(tab.url)
+                ;(e.target as HTMLInputElement).blur()
+              }
+            }}
+          />
+          <button className="icon tiny" disabled={!/^https?:/.test(tab.url)} onClick={() => void window.wren.browser.openExternal(tab.url)} title="在默认浏览器中打开">
+            <IconOpenOut size={14} />
+          </button>
+        </div>
         <button className="icon" onClick={() => void attachPage()} title="附加整页到对话">
           <IconPage size={16} />
         </button>
@@ -651,6 +812,7 @@ function ImTab(props: {
   const [err, setErr] = useState('')
   const [mode, setMode] = useState<'suggest' | 'grounded'>('suggest')
   const auto = !!props.state?.autoSuggest
+  const assist = useAssistSize(mode)
 
   useEffect(() => {
     props.onUpdate({ title: snapshot?.chatTitle ? `${props.ext?.name ?? ''} · ${snapshot.chatTitle}` : (props.ext?.name ?? tab.title) })
@@ -677,7 +839,7 @@ function ImTab(props: {
         : `正在读：${snapshot.chatTitle || '当前聊天'} · ${n} 条消息`
 
   return (
-    <div className={`tabpane ${props.hidden ? 'hidden' : ''}`}>
+    <div ref={assist.paneRef} className={`tabpane ${props.hidden ? 'hidden' : ''}`}>
       <div className="nav-row im-row">
         <button className="icon" disabled={!w.canBack} onClick={() => w.ref.current?.goBack()} title="后退">
           <IconChevronLeft size={17} />
@@ -693,7 +855,20 @@ function ImTab(props: {
       {w.error && <div className="panel-error">{w.error}</div>}
       <webview ref={w.ref as React.Ref<never>} className="webview" src={src} partition="persist:wren-im" />
 
-      <div className={`assist ${mode === 'grounded' ? 'tall' : ''}`}>
+      <div className={`assist ${assist.collapsed ? 'collapsed' : ''}`} style={assist.collapsed ? undefined : { height: assist.height }}>
+        <div
+          className="assist-grip"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="调整回复区高度"
+          tabIndex={0}
+          title="上下拖动调整高度，双击还原"
+          onPointerDown={assist.startDrag}
+          onDoubleClick={assist.reset}
+          onKeyDown={assist.onKey}
+        >
+          <span />
+        </div>
         <div className="assist-head">
           <IconSparkle size={15} />
           <div className="seg" role="tablist">
@@ -720,7 +895,12 @@ function ImTab(props: {
           <button className="btn small" disabled={!n} onClick={props.onUseChat} title="把这段聊天带进中间的对话，问 Wren 怎么回">
             问 Wren
           </button>
+          <button className={`icon tiny assist-fold ${assist.collapsed ? 'up' : ''}`} onClick={assist.toggle} title={assist.collapsed ? '展开' : '收起'}>
+            <IconChevronDown size={15} />
+          </button>
         </div>
+        {!assist.collapsed && (
+        <div className="assist-body">
         {mode === 'grounded' && <GroundedPanel tabId={tab.id} chatTitle={snapshot?.chatTitle ?? ''} hasMessages={!!n} />}
         {mode === 'suggest' && (
         <>
@@ -737,9 +917,108 @@ function ImTab(props: {
             ))}
           </div>
         )}
+        {!suggestions?.pending && !suggestions?.error && !suggestions?.suggestions.length && (
+          <div className="assist-empty">{n ? '点“建议回复”，或打开“自动”，对方一来消息就给出 1 到 3 条建议。' : '打开一个聊天后，这里会给出回复建议。'}</div>
+        )}
         </>
+        )}
+        </div>
         )}
       </div>
     </div>
   )
+}
+
+const ASSIST_MIN = 96
+const ASSIST_KEEP = 140 // room left for the chat page above
+
+/** Height of the reply area under a chat page: dragged by its grip, remembered per mode. */
+function useAssistSize(mode: 'suggest' | 'grounded'): {
+  paneRef: React.RefObject<HTMLDivElement | null>
+  height: number
+  collapsed: boolean
+  startDrag: (e: React.PointerEvent) => void
+  reset: () => void
+  toggle: () => void
+  onKey: (e: React.KeyboardEvent) => void
+} {
+  const paneRef = useRef<HTMLDivElement | null>(null)
+  const [paneH, setPaneH] = useState(800)
+  const [saved, setSaved] = useState<Record<string, number>>(() => ({
+    suggest: Number(localStorage.getItem('wren.assistH.suggest')) || 0,
+    grounded: Number(localStorage.getItem('wren.assistH.grounded')) || 0
+  }))
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('wren.assistCollapsed') === '1')
+
+  useEffect(() => {
+    const el = paneRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => el.clientHeight && setPaneH(el.clientHeight))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const clamp = (h: number): number => Math.round(Math.max(ASSIST_MIN, Math.min(h, paneH - ASSIST_KEEP)))
+  const fallback = mode === 'grounded' ? paneH * 0.55 : 230
+  const height = clamp(saved[mode] || fallback)
+
+  const store = (h: number): void => {
+    setSaved((s) => ({ ...s, [mode]: h }))
+    if (h) localStorage.setItem(`wren.assistH.${mode}`, String(h))
+    else localStorage.removeItem(`wren.assistH.${mode}`)
+  }
+  const fold = (on: boolean): void => {
+    setCollapsed(on)
+    localStorage.setItem('wren.assistCollapsed', on ? '1' : '0')
+  }
+
+  const startDrag = (e: React.PointerEvent): void => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const startY = e.clientY
+    const startH = collapsed ? ASSIST_MIN : height
+    if (collapsed) fold(false)
+    let last = startH
+    // A sheet over the whole window keeps the pointer while it crosses the chat page (a webview
+    // would otherwise swallow the moves and the release).
+    const sheet = document.createElement('div')
+    sheet.className = 'drag-sheet row'
+    document.body.appendChild(sheet)
+    document.body.classList.add('resizing-row')
+    const move = (ev: MouseEvent): void => {
+      last = clamp(startH + startY - ev.clientY)
+      setSaved((s) => ({ ...s, [mode]: last }))
+    }
+    const up = (): void => {
+      document.body.classList.remove('resizing-row')
+      sheet.remove()
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      window.removeEventListener('blur', up)
+      store(last)
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+    window.addEventListener('blur', up)
+  }
+
+  const onKey = (e: React.KeyboardEvent): void => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+    e.preventDefault()
+    if (collapsed) fold(false)
+    store(clamp(height + (e.key === 'ArrowUp' ? 32 : -32)))
+  }
+
+  return {
+    paneRef,
+    height,
+    collapsed,
+    startDrag,
+    reset: () => {
+      fold(false)
+      store(0)
+    },
+    toggle: () => fold(!collapsed),
+    onKey
+  }
 }

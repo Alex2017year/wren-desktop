@@ -578,6 +578,12 @@ function registerIpc(): void {
   ipcMain.handle('browser:pick', (): Promise<Attachment | null> => browser.pick())
   ipcMain.handle('browser:cancelPick', () => browser.cancelPick())
   ipcMain.handle('browser:pageAttachment', () => browser.pageAttachment())
+  // "在默认浏览器中打开" on the address bar: web pages only.
+  ipcMain.handle('browser:openExternal', async (_e, url: string) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false
+    await shell.openExternal(url)
+    return true
+  })
 
   // ---- Files attached to a message ----
   ipcMain.handle('files:pick', async (): Promise<Attachment[]> => {
