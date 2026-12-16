@@ -19,3 +19,6 @@ export function imChatText(
 function attr(s: string): string {
   return s.replace(/"/g, "'").replace(/\n/g, ' ')
 }
+
+/** Identifies a message within a chat. */
+export const messageKey = (m: ImMessage): string => `${m.sender}|${m.time ?? ''}|${m.text}`

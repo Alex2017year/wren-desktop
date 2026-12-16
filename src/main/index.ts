@@ -10,6 +10,8 @@ import type {
   ConfirmRequest,
   Conversation,
   ConvMode,
+  GroundedInsertOptions,
+  GroundedRequest,
   ImExtensionInput,
   ImSnapshot,
   ImSuggestions,
@@ -39,6 +41,9 @@ import { ImHub } from './im/hub'
 import { suggestReplies } from './im/suggest'
 import { Companion } from './computer/companion'
 import { VoiceController } from './voice/controller'
+import { KnowledgeBase } from './knowledge/base'
+import { GroundedMetrics } from './grounded/metrics'
+import { GroundedService, InsertBlocked } from './grounded/service'
 
 // Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
 app.userAgentFallback = app.userAgentFallback
@@ -52,6 +57,8 @@ const userData = app.getPath('userData')
 const history = new BrowserHistory(join(userData, 'browser-history.json'))
 const plugins = new PluginManager(join(userData, 'plugins.json'))
 const im = new ImHub(join(userData, 'im-extensions.json'))
+const knowledge = new KnowledgeBase(join(userData, 'knowledge.json'))
+const groundedMetrics = new GroundedMetrics(join(userData, 'grounded-metrics.json'))
 const helper = new MacHelper()
 const capturer = new ScreenCapturer(() => store.getSettings().screenshotMaxEdge)
 let mainWindow: BrowserWindow | null = null
@@ -216,7 +223,10 @@ browser.onVisit = (v) => history.visit(v)
 browser.fillOnly = () => store.getSettings().browserFillOnly
 
 // ---- IM: live chat, focus requests, auto-suggest. ----
-im.on('snapshot', (s: ImSnapshot) => send('im:snapshot', s))
+im.on('snapshot', (s: ImSnapshot) => {
+  send('im:snapshot', s)
+  grounded.observe(s)
+})
 im.on('extensions', () => send('im:extensions', im.extensions()))
 im.on('tab', () => send('im:states', im.states()))
 im.on('focus-tab', (tabId: string) => send('im:focusTab', tabId))
@@ -239,6 +249,17 @@ async function runSuggest(snap: ImSnapshot): Promise<void> {
   }
 }
 im.on('incoming', (snap: ImSnapshot) => void runSuggest(snap))
+
+// ---- 有据回复: chat + approved folders -> cited draft -> rule check -> target check -> insert. ----
+const grounded = new GroundedService({
+  im,
+  knowledge,
+  provider: () => makeProvider(),
+  metrics: groundedMetrics,
+  style: () => store.getSettings().imReplyStyle ?? ''
+})
+knowledge.on('changed', (l) => send('knowledge:changed', l))
+const groundedRuns = new Map<string, AbortController>()
 
 plugins.on('changed', () => send('plugins:changed', plugins.list()))
 
@@ -552,6 +573,55 @@ function registerIpc(): void {
     return !!snap
   })
 
+  // ---- knowledge sources ----
+  ipcMain.handle('knowledge:list', () => knowledge.list())
+  ipcMain.handle('knowledge:add', async () => {
+    const r = await dialog.showOpenDialog(mainWindow!, {
+      title: '选一个文件夹作为知识源',
+      buttonLabel: '允许 Wren 读取',
+      properties: ['openDirectory']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    return knowledge.add(r.filePaths[0])
+  })
+  ipcMain.handle('knowledge:remove', (_e, id: string) => knowledge.remove(id))
+  ipcMain.handle('knowledge:setEnabled', (_e, id: string, on: boolean) => knowledge.setEnabled(id, !!on))
+  ipcMain.handle('knowledge:refresh', (_e, id: string) => knowledge.refresh(id))
+
+  // ---- 有据回复 ----
+  ipcMain.handle('grounded:generate', async (_e, req: GroundedRequest) => {
+    const key = req.tabId ?? im.activeTabId() ?? ''
+    groundedRuns.get(key)?.abort()
+    const ctrl = new AbortController()
+    groundedRuns.set(key, ctrl)
+    try {
+      return await grounded.generate(req ?? {}, ctrl.signal)
+    } finally {
+      if (groundedRuns.get(key) === ctrl) groundedRuns.delete(key)
+    }
+  })
+  ipcMain.handle('grounded:cancel', (_e, tabId?: string) => groundedRuns.get(tabId ?? im.activeTabId() ?? '')?.abort())
+  ipcMain.handle('grounded:recheck', (_e, id: string, text: string) => grounded.recheck(id, String(text)))
+  ipcMain.handle('grounded:check', (_e, id: string) => grounded.check(id))
+  ipcMain.handle('grounded:insert', async (_e, id: string, text: string, opts?: GroundedInsertOptions) => {
+    try {
+      return { ok: true, check: await grounded.insert(id, String(text), opts ?? {}) }
+    } catch (err) {
+      if (err instanceof InsertBlocked) return { ok: false, check: err.check }
+      throw err
+    }
+  })
+  ipcMain.handle('grounded:metrics', () => groundedMetrics.summary())
+  ipcMain.handle('grounded:openSource', async (_e, id: string, sourceId: string) => {
+    const d = grounded.get(id)
+    const src = d?.sources.find((s) => s.id === sourceId)
+    if (!d || !src) return false
+    if (src.kind === 'chat') return im.reveal(d.target.tabId, src.excerpt)
+    // Only files from the folders the user approved, as listed in the draft.
+    if (!src.file || !knowledge.list().some((f) => src.file!.startsWith(f.path))) return false
+    return (await shell.openPath(src.file)) === ''
+  })
+
   ipcMain.handle('permissions:check', () => permissionStatus())
   ipcMain.handle('permissions:request', async (_e, kind: 'accessibility' | 'screenRecording') => {
     if (process.platform !== 'darwin') return permissionStatus()
@@ -589,7 +659,7 @@ async function fileAttachment(path: string): Promise<Attachment> {
 
 app.whenReady().then(async () => {
   await store.init()
-  await Promise.all([history.init(), im.init()])
+  await Promise.all([history.init(), im.init(), knowledge.init(), groundedMetrics.init()])
   void plugins.init().catch((err) => console.error('plugins init failed', err))
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

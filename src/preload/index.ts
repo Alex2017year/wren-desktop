@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  GroundedDraft,
+  GroundedInsertOptions,
+  GroundedMetricsSummary,
+  GroundedRequest,
+  KnowledgeFolder,
+  TargetCheck,
   AgentEvent,
   Attachment,
   BrowserCommand,
@@ -104,6 +110,25 @@ const api = {
     onExtensions: (cb: (l: ImExtension[]) => void) => on<ImExtension[]>('im:extensions', cb),
     onStates: (cb: (l: ImTabState[]) => void) => on<ImTabState[]>('im:states', cb),
     onFocusTab: (cb: (tabId: string) => void) => on<string>('im:focusTab', cb)
+  },
+  knowledge: {
+    list: (): Promise<KnowledgeFolder[]> => ipcRenderer.invoke('knowledge:list'),
+    /** Opens a folder picker; null when the user cancels. */
+    add: (): Promise<KnowledgeFolder | null> => ipcRenderer.invoke('knowledge:add'),
+    remove: (id: string): Promise<void> => ipcRenderer.invoke('knowledge:remove', id),
+    setEnabled: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('knowledge:setEnabled', id, on),
+    refresh: (id: string): Promise<KnowledgeFolder | undefined> => ipcRenderer.invoke('knowledge:refresh', id),
+    onChanged: (cb: (l: KnowledgeFolder[]) => void) => on<KnowledgeFolder[]>('knowledge:changed', cb)
+  },
+  grounded: {
+    generate: (req: GroundedRequest): Promise<GroundedDraft> => ipcRenderer.invoke('grounded:generate', req),
+    cancel: (tabId?: string): Promise<void> => ipcRenderer.invoke('grounded:cancel', tabId),
+    recheck: (id: string, text: string): Promise<GroundedDraft['gate']> => ipcRenderer.invoke('grounded:recheck', id, text),
+    check: (id: string): Promise<TargetCheck> => ipcRenderer.invoke('grounded:check', id),
+    insert: (id: string, text: string, opts?: GroundedInsertOptions): Promise<{ ok: boolean; check: TargetCheck }> =>
+      ipcRenderer.invoke('grounded:insert', id, text, opts),
+    metrics: (): Promise<GroundedMetricsSummary> => ipcRenderer.invoke('grounded:metrics'),
+    openSource: (id: string, sourceId: string): Promise<boolean> => ipcRenderer.invoke('grounded:openSource', id, sourceId)
   },
   permissions: {
     check: (): Promise<PermissionStatus> => ipcRenderer.invoke('permissions:check'),

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { webContents, type WebContents } from 'electron'
 import type { ImExtension, ImExtensionInput, ImMessage, ImSnapshot, ImTabState } from '@shared/types'
 import { readJSON, writeJSON } from '../util/files'
-import { imChatText } from './format'
+import { imChatText, messageKey } from './format'
 import { BUILTIN_EXTENSIONS, focusInputScript, hostMatches, inputTextScript, pollScript, watcherScript } from './extensions'
 
 interface StoredExtensions {
@@ -25,7 +25,7 @@ interface ImTab {
   autoSuggest: boolean
 }
 
-export const messageKey = (m: ImMessage): string => `${m.sender}|${m.time ?? ''}|${m.text}`
+export { messageKey }
 
 /**
  * Keeps track of the IM web apps open in the right panel: reads the open chat live (a watcher
@@ -262,6 +262,22 @@ export class ImHub extends EventEmitter {
     return this.lastActive
   }
 
+  /** What is in the chat's input box now. */
+  async inputText(tabId?: string): Promise<string> {
+    const tab = this.tabs.get(tabId ?? this.lastActive ?? '')
+    if (!tab || tab.wc.isDestroyed()) return ''
+    const ext = this.resolve(tab)
+    return String(await tab.wc.executeJavaScript(inputTextScript(ext?.selectors)).catch(() => ''))
+  }
+
+  /** Scroll the chat to a message and flash it, so a source card can jump back to the original. */
+  async reveal(tabId: string, text: string): Promise<boolean> {
+    const tab = this.tabs.get(tabId)
+    if (!tab || tab.wc.isDestroyed()) return false
+    this.emit('focus-tab', tab.tabId)
+    return !!(await tab.wc.executeJavaScript(revealScript(text)).catch(() => false))
+  }
+
   /** Put text into the chat's input box. Does not send. */
   async insert(text: string, opts: { tabId?: string; replace?: boolean } = {}): Promise<{ tabId: string; chatTitle: string }> {
     const tab = this.tabs.get(opts.tabId ?? this.lastActive ?? '')
@@ -295,4 +311,29 @@ export class ImHub extends EventEmitter {
 /** The chat as text for the model. Labelled as untrusted: it is other people's words. */
 export function snapshotText(s: ImSnapshot, limit = 40): string {
   return imChatText(s, limit)
+}
+
+/** Find the smallest visible element holding the start of the message, scroll to it and outline it. */
+export function revealScript(text: string): string {
+  const probe = text.replace(/\s+/g, ' ').trim().slice(0, 40)
+  return `(() => {
+  const probe = ${JSON.stringify(probe)}
+  if (!probe) return false
+  const norm = (s) => (s || '').replace(/\\s+/g, ' ')
+  let best = null
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+  while (walk.nextNode()) {
+    const el = walk.currentNode
+    if (!el.getClientRects().length) continue
+    const t = norm(el.innerText)
+    if (t.includes(probe) && (!best || t.length < norm(best.innerText).length)) best = el
+  }
+  if (!best) return false
+  best.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const old = best.style.outline
+  best.style.outline = '2px solid #d97757'
+  best.style.outlineOffset = '2px'
+  setTimeout(() => { best.style.outline = old }, 2200)
+  return true
+})()`
 }

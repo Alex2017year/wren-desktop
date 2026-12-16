@@ -394,3 +394,151 @@ export interface ConfirmRequest {
   allowAlways?: boolean
 }
 export type ConfirmAnswer = 'once' | 'always' | 'deny'
+
+// ---------- knowledge sources (folders the user approved) ----------
+
+export interface KnowledgeFolder {
+  id: string
+  path: string
+  name: string
+  enabled: boolean
+  addedAt: number
+  /** Filled after the folder has been read. */
+  stats?: { files: number; passages: number; skipped: number; indexedAt: number; error?: string }
+}
+
+/** One passage of a file, as found by search. */
+export interface KnowledgeHit {
+  folderId: string
+  folderName: string
+  /** Absolute path of the file. */
+  file: string
+  /** Path inside the folder, for display. */
+  relPath: string
+  heading: string
+  lineStart: number
+  lineEnd: number
+  text: string
+  score: number
+}
+
+// ---------- grounded reply (有据回复) ----------
+
+export interface GroundedSource {
+  /** C1.. for chat messages, S1.. for file passages. */
+  id: string
+  kind: 'chat' | 'file'
+  /** Short title for the card: sender and time, or file and heading. */
+  label: string
+  excerpt: string
+  /** chat: the message key, used to scroll back to it. */
+  messageKey?: string
+  direction?: ImMessage['direction']
+  file?: string
+  relPath?: string
+  folderName?: string
+  lineStart?: number
+  lineEnd?: number
+}
+
+export interface GroundedClaim {
+  text: string
+  sources: string[]
+  /** ok: cited and passes the rules; unsupported: no valid source; blocked: breaks a rule. */
+  status: 'ok' | 'unsupported' | 'blocked'
+  issues: string[]
+}
+
+export interface GroundedMissing {
+  what: string
+  /** A question the user could ask the other person. */
+  ask: string
+}
+
+export interface GroundedConflict {
+  topic: string
+  sources: string[]
+  note: string
+}
+
+export type GateRule = 'cite' | 'figure' | 'authority' | 'conflict' | 'missing'
+
+export interface GateIssue {
+  rule: GateRule
+  level: 'block' | 'warn'
+  text: string
+  claim?: number
+}
+
+/** The chat a draft was written for. */
+export interface GroundedTarget {
+  tabId: string
+  app: string
+  chatTitle: string
+  /** Keys of the last few messages when the draft was made. */
+  lastKeys: string[]
+}
+
+export interface GroundedDraft {
+  id: string
+  target: GroundedTarget
+  draft: string
+  claims: GroundedClaim[]
+  missing: GroundedMissing[]
+  conflicts: GroundedConflict[]
+  sources: GroundedSource[]
+  /** Folders that were searched, for the "读了什么" line. */
+  folders: string[]
+  gate: { ok: boolean; issues: GateIssue[] }
+  createdAt: number
+  /** Time from the request to this draft, in ms. */
+  ms: number
+  removedSources: string[]
+  followUpOnly: boolean
+}
+
+export interface GroundedRequest {
+  tabId?: string
+  /** What the user wants the reply to do, optional. */
+  instruction?: string
+  /** Regenerate: the earlier draft whose sources and choices carry over. */
+  fromDraftId?: string
+  removedSources?: string[]
+  /** Claims the user sent back, with why. */
+  rejected?: { claim: string; note: string }[]
+  /** Only ask the other person for what's missing; state no figures. */
+  followUpOnly?: boolean
+}
+
+export type TargetStatus = 'ok' | 'switched' | 'new-messages' | 'taken-over' | 'gone'
+
+export interface TargetCheck {
+  status: TargetStatus
+  /** The chat that is open now. */
+  chatTitle: string
+  /** Messages that arrived after the draft was made. */
+  newMessages: ImMessage[]
+  /** What is in the input box now. */
+  inputText: string
+  text: string
+}
+
+export interface GroundedInsertOptions {
+  /** How to treat text the user typed into the input box. */
+  mode?: 'replace' | 'append'
+  /** Insert even though new messages came in after the draft. */
+  allowNewMessages?: boolean
+}
+
+export interface GroundedMetricsSummary {
+  drafts: number
+  inserted: number
+  /** Median ms from request to a draft that passed the rules. */
+  medianMsToSendable: number | null
+  /** Inserted drafts whose sent message was seen. */
+  compared: number
+  /** Of those, how many had a fact changed (a figure or date). */
+  factEdits: number
+  /** Average share of the text the user changed, 0..1. */
+  avgEditRatio: number | null
+}

@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import type { WebviewTag } from 'electron'
 import type { Attachment, BrowserHistoryEntry, BrowserTabInfo, ImExtension, ImSnapshot, ImSuggestions, ImTabState } from '@shared/types'
 import { uid } from '../util'
+import { GroundedPanel } from './GroundedPanel'
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -571,6 +572,7 @@ function ImTab(props: {
   const [src] = useState(tab.src)
   const [inserted, setInserted] = useState<string>('')
   const [err, setErr] = useState('')
+  const [mode, setMode] = useState<'suggest' | 'grounded'>('suggest')
   const auto = !!props.state?.autoSuggest
 
   useEffect(() => {
@@ -614,23 +616,37 @@ function ImTab(props: {
       {w.error && <div className="panel-error">{w.error}</div>}
       <webview ref={w.ref as React.Ref<never>} className="webview" src={src} partition="persist:wren-im" />
 
-      <div className="assist">
+      <div className={`assist ${mode === 'grounded' ? 'tall' : ''}`}>
         <div className="assist-head">
           <IconSparkle size={15} />
-          <span className="assist-title">回复建议</span>
-          <label className="switch" title="对方发来新消息时自动给出回复建议">
-            <input type="checkbox" checked={auto} onChange={(e) => void window.wren.im.setAutoSuggest(tab.id, e.target.checked)} />
-            <span />
-            自动
-          </label>
+          <div className="seg" role="tablist">
+            <button role="tab" className={mode === 'suggest' ? 'on' : ''} onClick={() => setMode('suggest')}>
+              回复建议
+            </button>
+            <button role="tab" className={mode === 'grounded' ? 'on' : ''} onClick={() => setMode('grounded')} title="每句标出依据，插入前先核对会话">
+              有据回复
+            </button>
+          </div>
+          {mode === 'suggest' && (
+            <label className="switch" title="对方发来新消息时自动给出回复建议">
+              <input type="checkbox" checked={auto} onChange={(e) => void window.wren.im.setAutoSuggest(tab.id, e.target.checked)} />
+              <span />
+              自动
+            </label>
+          )}
           <span className="spacer" />
-          <button className="btn small" disabled={!n} onClick={() => void window.wren.im.suggest(tab.id)}>
-            建议回复
-          </button>
+          {mode === 'suggest' && (
+            <button className="btn small" disabled={!n} onClick={() => void window.wren.im.suggest(tab.id)}>
+              建议回复
+            </button>
+          )}
           <button className="btn small" disabled={!n} onClick={props.onUseChat} title="把这段聊天带进中间的对话，问 Wren 怎么回">
             问 Wren
           </button>
         </div>
+        {mode === 'grounded' && <GroundedPanel tabId={tab.id} chatTitle={snapshot?.chatTitle ?? ''} hasMessages={!!n} />}
+        {mode === 'suggest' && (
+        <>
         {suggestions?.pending && <div className="assist-note">正在想怎么回 “{suggestions.forText.slice(0, 40)}”…</div>}
         {suggestions?.error && <div className="assist-note bad">{suggestions.error}</div>}
         {err && <div className="assist-note bad">{err}</div>}
@@ -643,6 +659,8 @@ function ImTab(props: {
               </button>
             ))}
           </div>
+        )}
+        </>
         )}
       </div>
     </div>
