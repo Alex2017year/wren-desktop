@@ -104,8 +104,13 @@ export function Composer(props: {
       setText((e as CustomEvent<string>).detail)
       ta.current?.focus()
     }
+    const f = (): void => ta.current?.focus()
     window.addEventListener('wren:prefill', h)
-    return () => window.removeEventListener('wren:prefill', h)
+    window.addEventListener('wren:composer-focus', f)
+    return () => {
+      window.removeEventListener('wren:prefill', h)
+      window.removeEventListener('wren:composer-focus', f)
+    }
   }, [])
 
   // A saved SOP whose title or trigger words are in what's being typed: offer it, never attach by itself.
