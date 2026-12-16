@@ -34,6 +34,15 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
   const [replyStyle, setReplyStyle] = useState(s.imReplyStyle ?? '')
   const [fillOnly, setFillOnly] = useState(s.browserFillOnly ?? false)
   const [perm, setPerm] = useState<PermissionStatus | null>(null)
+  const [vOn, setVOn] = useState(s.voice.enabled)
+  const [vShortcut, setVShortcut] = useState(s.voice.shortcut)
+  const [vEngine, setVEngine] = useState(s.voice.engine)
+  const [vBase, setVBase] = useState(s.voice.baseURL)
+  const [vModel, setVModel] = useState(s.voice.model)
+  const [vLang, setVLang] = useState(s.voice.language)
+  const [vMode, setVMode] = useState(s.voice.mode)
+  const [vKey, setVKey] = useState('')
+  const [saveError, setSaveError] = useState('')
 
   useEffect(() => {
     void window.wren.permissions.check().then(setPerm)
@@ -50,9 +59,30 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
       computerApproval: approval,
       hideWindowDuringComputerUse: hideWin,
       browserFillOnly: fillOnly,
-      imReplyStyle: replyStyle
-    })
-    props.onClose()
+      imReplyStyle: replyStyle,
+      voice: {
+        enabled: vOn,
+        shortcut: vShortcut.trim(),
+        engine: vEngine,
+        baseURL: vBase.trim(),
+        model: vModel.trim(),
+        language: vLang.trim(),
+        mode: vMode,
+        ...(vKey ? { apiKey: vKey.trim() } : {})
+      }
+    }).then(
+      () => props.onClose(),
+      (err: unknown) => setSaveError(String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    )
+  }
+
+  const pickEngine = (e: Settings['voice']['engine']): void => {
+    setVEngine(e)
+    // Swap in the usual address for the engine unless the user typed their own.
+    if (e === 'local' && (!vBase || vBase === 'https://api.openai.com/v1')) setVBase('http://127.0.0.1:8178/v1')
+    if (e === 'openai' && (!vBase || vBase.startsWith('http://127.0.0.1'))) setVBase('https://api.openai.com/v1')
+    if (e === 'local' && vModel.startsWith('gpt-')) setVModel('whisper-1')
+    if (e === 'openai' && vModel === 'whisper-1') setVModel('gpt-4o-mini-transcribe')
   }
 
   const permRow = (label: string, v: boolean | null | undefined, kind: 'accessibility' | 'screenRecording'): React.JSX.Element => (
@@ -222,6 +252,56 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
             </>
           )}
         </div>
+        <h3>语音操控</h3>
+        <label className="check">
+          <input type="checkbox" checked={vOn} onChange={(e) => setVOn(e.target.checked)} />
+          按全局快捷键打开语音条，说一句话让 Wren 操作电脑或指给你看
+        </label>
+        <label>
+          快捷键
+          <input value={vShortcut} placeholder="Alt+Space" onChange={(e) => setVShortcut(e.target.value)} />
+        </label>
+        <label>
+          默认模式
+          <select value={vMode} onChange={(e) => setVMode(e.target.value as Settings['voice']['mode'])}>
+            <option value="drive">执行：Wren 直接操作</option>
+            <option value="guide">指引：只在屏幕上指给你看，不动手</option>
+          </select>
+        </label>
+        <label>
+          语音识别
+          <select value={vEngine} onChange={(e) => pickEngine(e.target.value as Settings['voice']['engine'])}>
+            <option value="openai">OpenAI 兼容接口（/audio/transcriptions）</option>
+            <option value="local">本机 whisper 服务（声音不出这台电脑）</option>
+          </select>
+        </label>
+        <label>
+          接口地址
+          <input value={vBase} onChange={(e) => setVBase(e.target.value)} />
+        </label>
+        {vEngine === 'local' && <p className="muted">只接受 127.0.0.1 或 localhost 上的地址，例如 whisper.cpp 的 whisper-server。</p>}
+        <label>
+          识别模型
+          <input value={vModel} onChange={(e) => setVModel(e.target.value)} />
+        </label>
+        <label>
+          语言（留空自动识别）
+          <input value={vLang} placeholder="zh" onChange={(e) => setVLang(e.target.value)} />
+        </label>
+        {vEngine === 'openai' && (
+          <>
+            <label>
+              识别用的 API Key
+              <input type="password" value={vKey} placeholder={s.voice.hasKey ? '已保存（留空不变）' : ''} onChange={(e) => setVKey(e.target.value)} />
+            </label>
+            {s.voice.hasKey && (
+              <button className="link" onClick={() => void props.onSave({ voice: { apiKey: null } })}>
+                清除已保存的 Key
+              </button>
+            )}
+          </>
+        )}
+        {saveError && <p className="error-text">{saveError}</p>}
         <div className="modal-actions">
           <button className="btn" onClick={props.onClose}>
             取消

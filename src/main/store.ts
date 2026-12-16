@@ -7,10 +7,21 @@ import { decrypt, encrypt, readJSON, writeJSON } from './util/files'
 
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5'
 
-interface StoredSettings extends Omit<Settings, 'anthropic' | 'openai' | 'deepseek'> {
+interface StoredSettings extends Omit<Settings, 'anthropic' | 'openai' | 'deepseek' | 'voice'> {
   anthropic: Omit<Settings['anthropic'], 'hasKey'> & { encryptedKey?: string }
   openai: Omit<Settings['openai'], 'hasKey'> & { encryptedKey?: string }
   deepseek: Omit<Settings['deepseek'], 'hasKey'> & { encryptedKey?: string }
+  voice: Omit<Settings['voice'], 'hasKey'> & { encryptedKey?: string }
+}
+
+export const DEFAULT_VOICE: Omit<Settings['voice'], 'hasKey'> = {
+  enabled: true,
+  shortcut: 'Alt+Space',
+  engine: 'openai',
+  baseURL: 'https://api.openai.com/v1',
+  model: 'gpt-4o-mini-transcribe',
+  language: 'zh',
+  mode: 'drive'
 }
 
 const DEFAULTS: StoredSettings = {
@@ -23,7 +34,8 @@ const DEFAULTS: StoredSettings = {
   maxSteps: 60,
   computerApproval: 'session',
   browserFillOnly: false,
-  imReplyStyle: ''
+  imReplyStyle: '',
+  voice: { ...DEFAULT_VOICE }
 }
 
 function dataDir(): string {
@@ -56,7 +68,8 @@ export class Store {
         ...saved,
         anthropic: { ...DEFAULTS.anthropic, ...saved.anthropic },
         openai: { ...DEFAULTS.openai, ...saved.openai },
-        deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek }
+        deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek },
+        voice: { ...DEFAULTS.voice, ...saved.voice }
       }
     }
   }
@@ -83,8 +96,22 @@ export class Store {
       maxSteps: s.maxSteps,
       computerApproval: s.computerApproval,
       browserFillOnly: s.browserFillOnly ?? false,
-      imReplyStyle: s.imReplyStyle ?? ''
+      imReplyStyle: s.imReplyStyle ?? '',
+      voice: {
+        enabled: s.voice.enabled,
+        shortcut: s.voice.shortcut,
+        engine: s.voice.engine,
+        baseURL: s.voice.baseURL,
+        model: s.voice.model,
+        language: s.voice.language,
+        mode: s.voice.mode,
+        hasKey: !!s.voice.encryptedKey
+      }
     }
+  }
+
+  getVoiceKey(): string | undefined {
+    return decrypt(this.settings.voice.encryptedKey)
   }
 
   getApiKey(provider: ProviderKind): string | undefined {
@@ -108,6 +135,18 @@ export class Store {
     if (update.computerApproval) s.computerApproval = update.computerApproval
     if (typeof update.browserFillOnly === 'boolean') s.browserFillOnly = update.browserFillOnly
     if (typeof update.imReplyStyle === 'string') s.imReplyStyle = update.imReplyStyle.slice(0, 2000)
+    if (update.voice) {
+      const { apiKey, ...v } = update.voice
+      if (typeof v.enabled === 'boolean') s.voice.enabled = v.enabled
+      if (typeof v.shortcut === 'string' && v.shortcut.trim()) s.voice.shortcut = v.shortcut.trim().slice(0, 60)
+      if (v.engine === 'openai' || v.engine === 'local') s.voice.engine = v.engine
+      if (typeof v.baseURL === 'string') s.voice.baseURL = v.baseURL.trim().slice(0, 300)
+      if (typeof v.model === 'string') s.voice.model = v.model.trim().slice(0, 100)
+      if (typeof v.language === 'string') s.voice.language = v.language.trim().slice(0, 10)
+      if (v.mode === 'drive' || v.mode === 'guide') s.voice.mode = v.mode
+      if (apiKey === null || apiKey === '') delete s.voice.encryptedKey
+      else if (typeof apiKey === 'string') s.voice.encryptedKey = encrypt(apiKey.trim())
+    }
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()
   }
@@ -122,7 +161,7 @@ export class Store {
     return readJSON<Conversation>(join(this.convDir, `${id}.json`))
   }
 
-  newConversation(init: Partial<Pick<Conversation, 'mode' | 'computerUse' | 'disabledPlugins' | 'title'>> = {}): Conversation {
+  newConversation(init: Partial<Pick<Conversation, 'mode' | 'computerUse' | 'disabledPlugins' | 'title' | 'guide' | 'voice'>> = {}): Conversation {
     const now = Date.now()
     return {
       id: randomUUID(),

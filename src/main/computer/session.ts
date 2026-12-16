@@ -65,15 +65,19 @@ export class ComputerSession {
     return r.response === 0
   }
 
-  start(): void {
-    if (this.active) return
+  /** readOnly (guide mode): Wren only looks, so the pointer is not watched for a takeover. */
+  start(readOnly = false): void {
+    if (this.active) {
+      if (!readOnly && !this.poll) this.poll = setInterval(() => this.checkPointer(), 120)
+      return
+    }
     this.active = true
     this.agentPoint = screen.getCursorScreenPoint()
     this.lastAgentAt = Date.now()
     this.minimized = this.cb.hideMainWindow()
     this.hud = this.cb.createHud()
     globalShortcut.register(STOP_SHORTCUT, () => this.cb.onInterrupt('stopped'))
-    this.poll = setInterval(() => this.checkPointer(), 120)
+    if (!readOnly) this.poll = setInterval(() => this.checkPointer(), 120)
   }
 
   private checkPointer(): void {

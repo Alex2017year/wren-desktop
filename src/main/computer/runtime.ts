@@ -5,6 +5,7 @@ import { ComputerDriver, type ComputerMember } from './driver'
 import type { MacHelper } from './macHelper'
 import type { ScreenCapturer } from './screen'
 import { ComputerSession } from './session'
+import type { Companion } from './companion'
 
 export type InterruptReason = 'takeover' | 'stopped'
 
@@ -12,8 +13,11 @@ export type InterruptReason = 'takeover' | 'stopped'
 export interface ComputerPort {
   /** Start a turn. Nothing visible happens until the first `ensure`. */
   beginTurn(onInterrupt: (r: InterruptReason) => void): void
-  /** Ask for approval (per settings) and show the HUD. Throws ToolDeclined if the user says no. */
-  ensure(activity: string): Promise<void>
+  /**
+   * Ask for approval (per settings) and show the HUD. Throws ToolDeclined if the user says no.
+   * readOnly (guide mode): only looks at the screen, so no approval and no takeover watch.
+   */
+  ensure(activity: string, opts?: { readOnly?: boolean }): Promise<void>
   run(member: ComputerMember, input: unknown, signal: AbortSignal): Promise<ToolResultContent[]>
   setActivity(activity: string): void
   endTurn(): void
@@ -25,21 +29,31 @@ export interface RuntimeDeps {
   settings: () => Settings
   mainWindow: () => BrowserWindow | null
   createHud: () => BrowserWindow
+  /** Marks where clicks land before they run. */
+  companion?: Companion
 }
 
 export class ComputerRuntime implements ComputerPort {
   private session: ComputerSession | null = null
   private approved = false
+  private readOnly = false
   private onInterrupt: (r: InterruptReason) => void = () => {}
   private driver: ComputerDriver
 
   constructor(private deps: RuntimeDeps) {
     this.driver = new ComputerDriver(deps.helper, deps.capturer, {
       agentMouseStart: () => this.session?.agentMouseStart(),
-      agentMouseEnd: (p) => this.session?.agentMouseEnd(p)
+      agentMouseEnd: (p) => this.session?.agentMouseEnd(p),
+      beforeAct: deps.companion ? (p, label) => deps.companion!.act(p, label) : undefined
     })
-    deps.capturer.beforeCapture = () => this.session?.hideForCapture()
-    deps.capturer.afterCapture = () => this.session?.showAfterCapture()
+    deps.capturer.beforeCapture = () => {
+      this.session?.hideForCapture()
+      deps.companion?.hideForCapture()
+    }
+    deps.capturer.afterCapture = () => {
+      this.session?.showAfterCapture()
+      deps.companion?.showAfterCapture()
+    }
   }
 
   beginTurn(onInterrupt: (r: InterruptReason) => void): void {
@@ -47,7 +61,7 @@ export class ComputerRuntime implements ComputerPort {
     this.approved = false
   }
 
-  async ensure(activity: string): Promise<void> {
+  async ensure(activity: string, opts: { readOnly?: boolean } = {}): Promise<void> {
     if (process.platform !== 'darwin') throw new Error('Computer use needs macOS.')
     if (!this.deps.helper.available) throw new Error('The macctl helper is missing. Build it with `npm run helper:build`.')
     const s = this.deps.settings()
@@ -64,13 +78,19 @@ export class ComputerRuntime implements ComputerPort {
         onInterrupt: (r) => this.onInterrupt(r)
       })
     }
+    this.readOnly = !!opts.readOnly
+    if (opts.readOnly) {
+      this.session.start(true)
+      this.setActivity(activity)
+      return
+    }
     if (!this.approved) {
       if (!(await this.session.approve(activity))) throw new ToolDeclined('The user did not allow computer control. Ask what they want instead.')
       this.approved = true
     } else if (s.computerApproval === 'every') {
       if (!(await this.session.confirmAction(activity))) throw new ToolDeclined('The user declined this action.')
     }
-    this.session.start()
+    this.session.start(false)
     this.setActivity(activity)
   }
 
@@ -79,7 +99,7 @@ export class ComputerRuntime implements ComputerPort {
   }
 
   setActivity(activity: string): void {
-    this.session?.update({ activity, paused: false })
+    this.session?.update({ activity, paused: false, guide: this.readOnly })
   }
 
   endTurn(): void {

@@ -86,7 +86,14 @@ export interface DriverHooks {
   /** Called right before/after the agent moves or presses the mouse. */
   agentMouseStart: () => void
   agentMouseEnd: (globalPoint: { x: number; y: number } | null) => void
+  /** Shows where a click, drag or scroll is about to land (global points); resolves when it may run. */
+  beforeAct?: (globalPoint: { x: number; y: number }, label: string) => Promise<void>
 }
+
+/** Members whose target the companion overlay marks before they run. */
+const MARKED_MEMBERS = new Set<ComputerMember>([
+  'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click', 'left_click_drag', 'scroll'
+])
 
 /** Executes computer member actions on the Mac through the macctl helper and screen capturer. */
 export class ComputerDriver {
@@ -106,6 +113,10 @@ export class ComputerDriver {
 
     const isMouse = MOUSE_MEMBERS.has(member)
     let lastPoint: { x: number; y: number } | null = null
+    if (this.hooks.beforeAct && MARKED_MEMBERS.has(member)) {
+      const target = pt(member === 'left_click_drag' ? input.start_coordinate : input.coordinate)
+      if (target) await this.hooks.beforeAct(target, describeMember(member, input))
+    }
     if (isMouse) this.hooks.agentMouseStart()
     try {
       switch (member) {

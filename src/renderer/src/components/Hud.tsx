@@ -9,7 +9,7 @@ export function Hud(): React.JSX.Element {
     <div className="hud">
       <span className="hud-dot" />
       <div className="hud-text">
-        <div className="hud-title">Wren 正在操作你的 Mac</div>
+        <div className="hud-title">{state.guide ? 'Wren 正在看你的屏幕' : 'Wren 正在操作你的 Mac'}</div>
         <div className="hud-activity">{state.activity}</div>
       </div>
       <button className="hud-stop" onClick={() => window.wren.hud.stop()} title="停止（⌘⇧⎋），移动鼠标也会停止">

@@ -389,6 +389,8 @@ body.resizing webview { pointer-events: none; }
 
 /* HUD window */
 body.hud-body { background: transparent; }
+/* Floating windows (HUD, voice bar, overlay) must not paint the page background behind them. */
+html.overlay-root { background: transparent; }
 .hud { margin: 6px; height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px; border-radius: 14px; background: rgba(30, 27, 25, 0.92); color: #f3eee8; -webkit-app-region: drag; }
 .hud-dot { width: 9px; height: 9px; border-radius: 50%; background: #e0794b; animation: pulse 1.2s infinite; }
 .hud-text { flex: 1; min-width: 0; }
@@ -396,3 +398,37 @@ body.hud-body { background: transparent; }
 .hud-activity { font-size: 12px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud-stop { -webkit-app-region: no-drag; border: 0; background: #b3362f; color: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; }
 .newtab-hits img { width: 14px; height: 14px; flex: none; }
+
+/* ---- Voice bar ---- */
+.voice-bar { margin: 8px; padding: 12px 12px 10px; border-radius: 18px; background: rgba(30, 27, 25, 0.94); color: #f3eee8; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35); -webkit-app-region: drag; display: flex; flex-direction: column; gap: 8px; }
+.voice-bar button, .voice-bar input { -webkit-app-region: no-drag; }
+.voice-top { display: flex; align-items: center; gap: 10px; }
+.voice-mic { width: 40px; height: 40px; flex: none; border-radius: 50%; border: 0; display: grid; place-items: center; background: rgba(255, 255, 255, 0.1); color: #f3eee8; transition: box-shadow 80ms linear, background 120ms; }
+.voice-mic svg { width: 20px; height: 20px; }
+.voice-mic.on { background: #e0794b; color: #fff; }
+.voice-mic:disabled { opacity: 0.5; }
+.voice-input { flex: 1; min-width: 0; height: 36px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06); color: inherit; padding: 0 12px; font-size: 14px; outline: none; }
+.voice-input::placeholder { color: rgba(243, 238, 232, 0.5); }
+.voice-input:focus { border-color: rgba(224, 121, 75, 0.7); }
+.voice-modes { display: flex; background: rgba(255, 255, 255, 0.08); border-radius: 9px; padding: 2px; }
+.voice-modes button { border: 0; background: transparent; color: rgba(243, 238, 232, 0.7); font-size: 12.5px; padding: 5px 10px; border-radius: 7px; }
+.voice-modes button.on { background: rgba(255, 255, 255, 0.16); color: #fff; font-weight: 600; }
+.voice-close { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: rgba(243, 238, 232, 0.6); display: grid; place-items: center; }
+.voice-close:hover { background: rgba(255, 255, 255, 0.1); }
+.voice-close svg { width: 15px; height: 15px; }
+.voice-line { font-size: 13px; line-height: 1.45; color: rgba(243, 238, 232, 0.85); padding: 0 4px; display: flex; gap: 8px; align-items: flex-start; max-height: 60px; overflow: auto; -webkit-app-region: no-drag; white-space: pre-wrap; }
+.voice-line.bad { color: #f1a596; }
+.voice-spin { width: 12px; height: 12px; flex: none; margin-top: 3px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.25); border-top-color: #e0794b; animation: spin 0.8s linear infinite; }
+.voice-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.voice-actions button { border: 0; border-radius: 8px; padding: 5px 12px; font-size: 12.5px; background: rgba(255, 255, 255, 0.12); color: #f3eee8; }
+.voice-actions button:first-child { background: #e0794b; color: #fff; font-weight: 600; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---- Companion overlay (click-through) ---- */
+.companion { position: fixed; inset: 0; pointer-events: none; }
+.companion-mark { position: absolute; transform: translate(-50%, -50%); }
+.companion-ring { display: block; width: 34px; height: 34px; border-radius: 50%; border: 3px solid #e0794b; background: rgba(224, 121, 75, 0.18); box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.7); animation: companion-pop 0.6s ease-out; }
+.companion-mark.act .companion-ring { width: 24px; height: 24px; border-color: #3b82f6; background: rgba(59, 130, 246, 0.25); }
+.companion-label { position: absolute; left: 26px; top: -6px; white-space: nowrap; font-size: 13px; font-weight: 600; color: #fff; background: rgba(30, 27, 25, 0.92); padding: 4px 9px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); }
+@keyframes companion-pop { 0% { transform: scale(1.8); opacity: 0; } 60% { opacity: 1; } 100% { transform: scale(1); } }
+.error-text { color: var(--bad); font-size: 13px; margin: 6px 0 0; }
