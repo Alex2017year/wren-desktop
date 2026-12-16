@@ -1,0 +1,215 @@
+import { useEffect, useState } from 'react'
+import type { DeepSeekEffort, Effort, PermissionStatus, Settings, SettingsUpdate } from '@shared/types'
+
+const CLAUDE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']
+const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro']
+const DEEPSEEK_EFFORTS: Array<{ value: DeepSeekEffort; label: string }> = [
+  { value: 'none', label: '关闭思考' },
+  { value: 'low', label: 'low' },
+  { value: 'high', label: 'high（默认）' },
+  { value: 'max', label: 'max' }
+]
+
+export function SettingsDialog(props: { settings: Settings; onSave: (u: SettingsUpdate) => Promise<void>; onClose: () => void }): React.JSX.Element {
+  const s = props.settings
+  const [provider, setProvider] = useState(s.provider)
+  const [aModel, setAModel] = useState(s.anthropic.model)
+  const [aBase, setABase] = useState(s.anthropic.baseURL)
+  const [aKey, setAKey] = useState('')
+  const [effort, setEffort] = useState<Effort>(s.anthropic.effort)
+  const [oModel, setOModel] = useState(s.openai.model)
+  const [oBase, setOBase] = useState(s.openai.baseURL)
+  const [oKey, setOKey] = useState('')
+  const [dModel, setDModel] = useState(s.deepseek.model)
+  const [dBase, setDBase] = useState(s.deepseek.baseURL)
+  const [dEffort, setDEffort] = useState<DeepSeekEffort>(s.deepseek.effort)
+  const [dKey, setDKey] = useState('')
+  const [maxEdge, setMaxEdge] = useState(s.screenshotMaxEdge)
+  const [maxSteps, setMaxSteps] = useState(s.maxSteps)
+  const [approval, setApproval] = useState(s.computerApproval)
+  const [hideWin, setHideWin] = useState(s.hideWindowDuringComputerUse)
+  const [perm, setPerm] = useState<PermissionStatus | null>(null)
+
+  useEffect(() => {
+    void window.wren.permissions.check().then(setPerm)
+  }, [])
+
+  const save = async (): Promise<void> => {
+    await props.onSave({
+      provider,
+      anthropic: { model: aModel.trim(), baseURL: aBase.trim(), effort, ...(aKey ? { apiKey: aKey.trim() } : {}) },
+      openai: { model: oModel.trim(), baseURL: oBase.trim(), ...(oKey ? { apiKey: oKey.trim() } : {}) },
+      deepseek: { model: dModel.trim(), baseURL: dBase.trim(), effort: dEffort, ...(dKey ? { apiKey: dKey.trim() } : {}) },
+      screenshotMaxEdge: maxEdge,
+      maxSteps,
+      computerApproval: approval,
+      hideWindowDuringComputerUse: hideWin
+    })
+    props.onClose()
+  }
+
+  const permRow = (label: string, v: boolean | null | undefined, kind: 'accessibility' | 'screenRecording'): React.JSX.Element => (
+    <div className="perm-row">
+      <span>{label}</span>
+      <span className={v ? 'ok' : 'bad'}>{v === null || v === undefined ? '未知' : v ? '已允许' : '未允许'}</span>
+      {!v && perm?.platform === 'darwin' && (
+        <button className="btn small" onClick={() => void window.wren.permissions.request(kind).then(setPerm)}>
+          去设置
+        </button>
+      )}
+    </div>
+  )
+
+  return (
+    <div className="modal-back" onMouseDown={props.onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+        <h2>设置</h2>
+        <label>
+          模型服务
+          <select value={provider} onChange={(e) => setProvider(e.target.value as Settings['provider'])}>
+            <option value="anthropic">Anthropic（Claude）</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="openai">OpenAI 兼容接口</option>
+          </select>
+        </label>
+        {provider === 'anthropic' ? (
+          <fieldset>
+            <label>
+              模型
+              <input list="claude-models" value={aModel} onChange={(e) => setAModel(e.target.value)} />
+              <datalist id="claude-models">
+                {CLAUDE_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </label>
+            <label>
+              思考力度（effort）
+              <select value={effort} onChange={(e) => setEffort(e.target.value as Effort)}>
+                {EFFORTS.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              API Key
+              <input
+                type="password"
+                value={aKey}
+                placeholder={s.anthropic.hasKey ? '已保存（留空不变）' : '留空则用 ant auth login 或 ANTHROPIC_API_KEY'}
+                onChange={(e) => setAKey(e.target.value)}
+              />
+            </label>
+            {s.anthropic.hasKey && (
+              <button className="link" onClick={() => void props.onSave({ anthropic: { apiKey: null } })}>
+                清除已保存的 Key
+              </button>
+            )}
+            <label>
+              Base URL（可选）
+              <input value={aBase} placeholder="https://api.anthropic.com" onChange={(e) => setABase(e.target.value)} />
+            </label>
+          </fieldset>
+        ) : provider === 'deepseek' ? (
+          <fieldset>
+            <label>
+              模型
+              <input list="deepseek-models" value={dModel} onChange={(e) => setDModel(e.target.value)} />
+              <datalist id="deepseek-models">
+                {DEEPSEEK_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </label>
+            <p className="muted">deepseek-flash 能看图（截图、元素截图）；deepseek-v4-pro 只收文字，图片会被略过，电脑控制只能靠辅助功能控件树。</p>
+            <label>
+              思考力度（reasoning_effort）
+              <select value={dEffort} onChange={(e) => setDEffort(e.target.value as DeepSeekEffort)}>
+                {DEEPSEEK_EFFORTS.map((x) => (
+                  <option key={x.value} value={x.value}>
+                    {x.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              API Key
+              <input
+                type="password"
+                value={dKey}
+                placeholder={s.deepseek.hasKey ? '已保存（留空不变）' : '留空则用 DEEPSEEK_API_KEY 环境变量'}
+                onChange={(e) => setDKey(e.target.value)}
+              />
+            </label>
+            {s.deepseek.hasKey && (
+              <button className="link" onClick={() => void props.onSave({ deepseek: { apiKey: null } })}>
+                清除已保存的 Key
+              </button>
+            )}
+            <label>
+              Base URL
+              <input value={dBase} placeholder="https://api.deepseek.com" onChange={(e) => setDBase(e.target.value)} />
+            </label>
+          </fieldset>
+        ) : (
+          <fieldset>
+            <label>
+              模型
+              <input value={oModel} onChange={(e) => setOModel(e.target.value)} />
+            </label>
+            <label>
+              API Key
+              <input type="password" value={oKey} placeholder={s.openai.hasKey ? '已保存（留空不变）' : ''} onChange={(e) => setOKey(e.target.value)} />
+            </label>
+            <label>
+              Base URL
+              <input value={oBase} onChange={(e) => setOBase(e.target.value)} />
+            </label>
+          </fieldset>
+        )}
+        <h3>电脑控制</h3>
+        <label>
+          确认方式
+          <select value={approval} onChange={(e) => setApproval(e.target.value as Settings['computerApproval'])}>
+            <option value="session">每次任务开始前问一次</option>
+            <option value="every">每一步都问</option>
+          </select>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={hideWin} onChange={(e) => setHideWin(e.target.checked)} />
+          操作期间把 Wren 主窗口最小化
+        </label>
+        <label>
+          截图最长边（像素）
+          <input type="number" min={640} max={2576} value={maxEdge} onChange={(e) => setMaxEdge(Number(e.target.value))} />
+        </label>
+        <label>
+          每条消息最多步数
+          <input type="number" min={1} max={300} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} />
+        </label>
+        <div className="perms">
+          {perm?.platform !== 'darwin' ? (
+            <p className="muted">电脑控制只在 macOS 上可用。</p>
+          ) : !perm.helperFound ? (
+            <p className="muted">没找到 macctl 助手，先运行 npm run helper:build。</p>
+          ) : (
+            <>
+              {permRow('辅助功能', perm.accessibility, 'accessibility')}
+              {permRow('屏幕录制', perm.screenRecording, 'screenRecording')}
+              <p className="muted">授权后需要重启 Wren。开发时权限要给运行 npm run dev 的终端或编辑器。</p>
+            </>
+          )}
+        </div>
+        <div className="modal-actions">
+          <button className="btn" onClick={props.onClose}>
+            取消
+          </button>
+          <button className="btn primary" onClick={() => void save()}>
+            保存
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

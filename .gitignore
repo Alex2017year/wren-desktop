@@ -1,0 +1,8 @@
+node_modules/
+out/
+dist/
+native/macctl/.build/
+resources/bin/
+*.log
+.DS_Store
+*.tsbuildinfo

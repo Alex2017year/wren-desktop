@@ -1,0 +1,163 @@
+import { z } from 'zod'
+import type { BrowserController } from '../browser/controller'
+import { defineTool, text, type ToolSpec } from './types'
+
+const ref = z.string().regex(/^e\d+$/).describe('Element ref from the latest browser_snapshot, e.g. "e12"')
+
+export function browserTools(browser: BrowserController): ToolSpec[] {
+  const snapshotText = async (offset = 0): Promise<string> => {
+    const s = await browser.snapshot(offset)
+    const more = s.truncated ? `\n[Snapshot truncated. Call browser_snapshot with offset=${offset + s.snapshot.length} for more.]` : ''
+    return `URL: ${s.url}\nTitle: ${s.title}\nScroll: ${s.scroll.y}/${s.scroll.height}px (viewport ${s.scroll.viewport}px)\n\n${s.snapshot}${more}`
+  }
+
+  return [
+    defineTool({
+      name: 'browser_navigate',
+      group: 'browser',
+      description:
+        'Open a URL (or search terms) in the browser in the right-hand sidebar, which the user can see. Returns the page snapshot.',
+      schema: z.object({ url: z.string().min(1).describe('Full URL, bare domain, or search terms') }),
+      describe: (i) => `打开 ${i.url}`,
+      run: async (i) => {
+        await browser.navigate(i.url)
+        return text(await snapshotText())
+      }
+    }),
+    defineTool({
+      name: 'browser_snapshot',
+      group: 'browser',
+      description:
+        'Structured snapshot of the current page: headings, text and every interactive element with a ref ([ref=e12]). ' +
+        'Use refs with the other browser_* tools. Take a fresh snapshot after the page changes.',
+      schema: z.object({ offset: z.number().int().min(0).optional().describe('Continue a truncated snapshot') }),
+      describe: () => '读取页面结构',
+      run: async (i) => text(await snapshotText(i.offset ?? 0))
+    }),
+    defineTool({
+      name: 'browser_click',
+      group: 'browser',
+      description: 'Click an element by ref with a real mouse event.',
+      schema: z.object({
+        ref,
+        double: z.boolean().optional(),
+        button: z.enum(['left', 'right']).optional()
+      }),
+      describe: (i) => `点击 ${i.ref}`,
+      run: async (i) => text(await browser.click(i.ref, { double: i.double, button: i.button }))
+    }),
+    defineTool({
+      name: 'browser_hover',
+      group: 'browser',
+      description: 'Move the mouse over an element (opens hover menus).',
+      schema: z.object({ ref }),
+      describe: (i) => `悬停 ${i.ref}`,
+      run: async (i) => text(await browser.hover(i.ref))
+    }),
+    defineTool({
+      name: 'browser_type',
+      group: 'browser',
+      description:
+        'Type text into an input, textarea or contenteditable element. Replaces existing content unless clear=false. ' +
+        'Set submit=true to press Enter afterwards.',
+      schema: z.object({
+        ref,
+        text: z.string(),
+        clear: z.boolean().optional(),
+        submit: z.boolean().optional()
+      }),
+      describe: (i) => `在 ${i.ref} 输入`,
+      run: async (i) => text(await browser.type(i.ref, i.text, { clear: i.clear, submit: i.submit }))
+    }),
+    defineTool({
+      name: 'browser_select_option',
+      group: 'browser',
+      description: 'Choose option(s) of a <select> element by value or visible text.',
+      schema: z.object({ ref, values: z.array(z.string()).min(1) }),
+      describe: (i) => `选择 ${i.values.join(', ')}`,
+      run: async (i) => text(await browser.selectOption(i.ref, i.values))
+    }),
+    defineTool({
+      name: 'browser_press_key',
+      group: 'browser',
+      description: 'Press a key or combination in the page, e.g. "Enter", "Escape", "ArrowDown", "cmd+a".',
+      schema: z.object({ key: z.string().min(1) }),
+      describe: (i) => `按键 ${i.key}`,
+      run: async (i) => text(await browser.pressKey(i.key))
+    }),
+    defineTool({
+      name: 'browser_scroll',
+      group: 'browser',
+      description: 'Scroll the page (or a scrollable element by ref). amount is in steps of 100px.',
+      schema: z.object({
+        direction: z.enum(['up', 'down', 'left', 'right']),
+        amount: z.number().int().min(1).max(50).optional(),
+        ref: ref.optional()
+      }),
+      describe: (i) => `滚动 ${i.direction}`,
+      run: async (i) => text(await browser.scroll(i.direction, i.amount ?? 5, i.ref))
+    }),
+    defineTool({
+      name: 'browser_read_text',
+      group: 'browser',
+      description: 'Plain visible text of the page, for reading articles and long content.',
+      schema: z.object({ offset: z.number().int().min(0).optional() }),
+      describe: () => '读取页面文字',
+      run: async (i) => {
+        const t = await browser.pageText(i.offset ?? 0)
+        const more = t.truncated ? `\n[Truncated. Call again with offset=${(i.offset ?? 0) + t.text.length}.]` : ''
+        return text(`URL: ${t.url}\nTitle: ${t.title}\n\n${t.text}${more}`)
+      }
+    }),
+    defineTool({
+      name: 'browser_screenshot',
+      group: 'browser',
+      description: 'Screenshot of the visible part of the page, when layout or images matter.',
+      schema: z.object({}),
+      describe: () => '页面截图',
+      run: async () => [{ type: 'image', image: await browser.screenshot() }]
+    }),
+    defineTool({
+      name: 'browser_back',
+      group: 'browser',
+      description: 'Go back in the browser history.',
+      schema: z.object({}),
+      describe: () => '后退',
+      run: async () => text(`Now at ${await browser.back()}`)
+    }),
+    defineTool({
+      name: 'browser_forward',
+      group: 'browser',
+      description: 'Go forward in the browser history.',
+      schema: z.object({}),
+      describe: () => '前进',
+      run: async () => text(`Now at ${await browser.forward()}`)
+    }),
+    defineTool({
+      name: 'browser_wait',
+      group: 'browser',
+      description: 'Wait for the page to settle, up to 30 seconds.',
+      schema: z.object({ seconds: z.number().min(0.1).max(30) }),
+      describe: (i) => `等待 ${i.seconds}s`,
+      run: async (i, ctx) => {
+        await sleep(i.seconds * 1000, ctx.signal)
+        return text('Waited.')
+      }
+    })
+  ]
+}
+
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('Stopped'))
+    const t = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t)
+        reject(new Error('Stopped'))
+      },
+      { once: true }
+    )
+  })
+}
