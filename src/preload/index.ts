@@ -10,6 +10,9 @@ import type {
   ConversationSummary,
   ConvMode,
   HudState,
+  CompanionMark,
+  VoiceSettings,
+  VoiceState,
   ImExtension,
   ImExtensionInput,
   ImportCandidate,
@@ -110,6 +113,24 @@ const api = {
   hud: {
     onState: (cb: (s: HudState) => void) => on<HudState>('hud:state', cb),
     stop: (): void => ipcRenderer.send('hud:stop')
+  },
+  voice: {
+    state: (): Promise<VoiceState> => ipcRenderer.invoke('voice:state'),
+    open: (): Promise<void> => ipcRenderer.invoke('voice:open'),
+    close: (): Promise<void> => ipcRenderer.invoke('voice:close'),
+    cancel: (): Promise<void> => ipcRenderer.invoke('voice:cancel'),
+    setMode: (mode: VoiceSettings['mode']): Promise<void> => ipcRenderer.invoke('voice:setMode', mode),
+    audio: (data: ArrayBuffer, mime: string): Promise<void> => ipcRenderer.invoke('voice:audio', data, mime),
+    text: (text: string): Promise<void> => ipcRenderer.invoke('voice:text', text),
+    openConversation: (): Promise<void> => ipcRenderer.invoke('voice:openConversation'),
+    onState: (cb: (s: VoiceState) => void) => on<VoiceState>('voice:state', cb),
+    onListen: (cb: () => void) => on<void>('voice:listen', cb),
+    /** Main window: a voice conversation changed (refresh the list) or should be opened. */
+    onConversation: (cb: (id: string) => void) => on<string>('voice:conversation', cb),
+    onOpenConversation: (cb: (id: string) => void) => on<string>('voice:openConversation', cb)
+  },
+  companion: {
+    onMarks: (cb: (m: CompanionMark[]) => void) => on<CompanionMark[]>('companion:marks', cb)
   }
 }
 

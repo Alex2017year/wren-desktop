@@ -10,6 +10,10 @@ export interface SystemPromptOptions {
   im?: boolean
   /** One line per connected plugin: "name: what it offers". */
   plugins?: string[]
+  /** Guide mode: look at the screen and point; never act. */
+  guide?: boolean
+  /** The request came from the voice bar (spoken, then transcribed). */
+  voice?: boolean
 }
 
 export function systemPrompt(opts: SystemPromptOptions): string {
@@ -83,7 +87,23 @@ export function systemPrompt(opts: SystemPromptOptions): string {
     'ask_user_confirmation with exactly what you are about to do, and stop if they decline.',
     'Never type passwords, card numbers or one-time codes; ask the user to enter them.'
   )
-  if (opts.computerUse) {
+  if (opts.voice) {
+    lines.push(
+      '',
+      'This request was spoken in the voice bar and turned into text, so it may have small recognition errors;',
+      'read it for what the user most likely meant. Keep the final answer short: one or two sentences the user',
+      'can read at a glance in the voice bar.'
+    )
+  }
+  if (opts.computerUse && opts.guide) {
+    lines.push(
+      '',
+      'Guide mode is on: you can see the Mac but must not act on it. Take a screenshot (and mac_ax_tree if it',
+      'helps), then show the user where to go with screen_point: one call per step, coordinates in the pixel',
+      'space of the latest screenshot, label in the user\'s language (e.g. "1. 点这里打开设置"). Then explain the',
+      'steps briefly. Clicking, typing, scrolling and pressing keys are refused in this mode.'
+    )
+  } else if (opts.computerUse) {
     lines.push(
       '',
       'Computer use is on: you can see and control the Mac. For native apps prefer mac_ax_tree and',

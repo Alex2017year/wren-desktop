@@ -73,6 +73,7 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
+        "NSMicrophoneUsageDescription": "Wren 在你按下语音快捷键后录音，把你说的话转成指令。",
         "NSAppleEventsUsageDescription": "Wren controls other apps when you turn on computer use.",
         "LSMinimumSystemVersion": "13.0"
       }

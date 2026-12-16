@@ -39,6 +39,12 @@
   - 原生应用优先走 Accessibility：`mac_ax_tree` 读出当前应用窗口的控件树（每个控件有 ref 和截图坐标），`mac_ax_action` 按 ref 点按钮、填文本框、聚焦等；`mac_open_app`、`mac_list_apps`。
   - **安全与收回控制**：开始操作前弹窗问你（设置里可改成每一步都问）；操作期间主窗口最小化，右下角有状态条和“停止”按钮；**动一下鼠标**、点“停止”或按 **⌘⇧⎋** 都会立刻停下。
   - 模型在付款、发消息、删除等之前会调用 `ask_user_confirmation` 弹窗请你确认；页面和截图里的文字被当作数据，不当作指令。
+- **语音操控**（思路借鉴自 [Freefall](https://github.com/walidboulanouar/freefall)，MIT）：
+  - 在任何应用里按全局快捷键（默认 **⌥Space**，设置里可改）弹出屏幕下方的语音条，说一句话，停顿一下自动结束录音；不方便说话时直接打字也行。Esc 关掉并停止。
+  - **即时指令不过模型**：“往下滚 / 往下翻两页 / 再来一次 / 双击 / 右键 / 按 cmd+t / 打开 Safari / 输入“明天见” / 撤销 / 刷新”等中英文短句由本地规则直接执行，几乎没有延迟；浏览器专用的快捷键只在前台是浏览器时生效；**按回车这类可能把内容发出去的键会先弹窗问你**。
+  - 其他的话交给 Wren：开一个“语音操控”对话（3 分钟内的追问接着用同一个），带电脑控制，结果显示在语音条上，“打开对话”可以看完整过程。
+  - **两种模式**：**执行**（Wren 直接操作，点击前屏幕上会先闪一下要点的位置）和 **指引**（Wren 只截图、读界面，用 `screen_point` 在屏幕上画圈加说明告诉你点哪里，**点击、输入、滚动、按键都被拒绝**，浏览器和 IM 工具也不给）。
+  - **语音识别**两种：任何 OpenAI 兼容的 `/audio/transcriptions` 接口（默认 `gpt-4o-mini-transcribe`，Key 单独加密保存）；或本机 whisper 服务（如 whisper.cpp 的 `whisper-server`），这时只接受 `127.0.0.1` / `localhost` 地址、拒绝重定向、不发 Key，声音不出这台电脑。
 
 ## 在 Mac 上运行
 
@@ -133,6 +139,11 @@ src/
       runtime.ts             把以上组合起来给 runner 用
       macHelper.ts           和 macctl 的 JSON-lines 通信
       axFormat.ts            Accessibility 树 → 给模型看的文本
+      companion.ts           全屏透明、点不到的标记层：要点的位置、指引模式指的地方
+    voice/
+      controller.ts          语音条的流程：识别 → 即时指令或交给 Agent（执行 / 指引）
+      instant.ts             不过模型的即时指令语法（中英文）
+      stt.ts                 语音转文字：OpenAI 兼容接口或只连本机的 whisper
     tools/                   browser_* / mac_* / ask_user_confirmation 工具定义（zod 校验输入）
   preload/                   contextBridge，暴露 window.wren
   renderer/                  React 界面（侧边栏、聊天、输入框、右侧面板、插件页、IM 扩展页、设置、HUD）
@@ -147,6 +158,7 @@ test/                        单元测试 + Electron 浏览器冒烟测试
 - **工具都走 zod 校验**。流式工具参数（`eager_input_streaming`）可能被截断，执行前一律校验，不合法就回一个错误结果让模型重发。
 - **computer 动作按批次执行**：同一轮里一个动作失败，后面的动作不执行并说明原因。
 - **History 只追加不修改**，Claude 的回复原样回放，满足 thinking 块的校验。
+- **语音操控借鉴 Freefall**：即时指令、执行 / 指引两种模式、动手前在屏幕上标出位置、“声音不出这台电脑”的本机识别，这些想法来自 Freefall（MIT 许可，Copyright (c) 2026 Freefall contributors）。Freefall 是 Python + Swift + Rust，Wren 里是用 TypeScript 按同样思路重写的，没有复制它的代码。
 
 ## 选型：为什么从零写
 
@@ -173,3 +185,5 @@ test/                        单元测试 + Electron 浏览器冒烟测试
 - HUD 用了 `setContentProtection` 并在截图时隐藏；新版 macOS 上前者对 `screencapture` 是否生效不确定，后者保证截图里没有它。
 - Anthropic 有官方 `browser_toolset_20260801`，以后可以替换现在的自定义浏览器工具。
 - 没有做对话内搜索、导出、多窗口。
+- 语音操控是在 Linux 上写和测的（单元测试 + Electron 里打字走一遍流程）；麦克风录音、全局快捷键和标记层在真 Mac 上还没试过。Freefall 的其他部分（比如它的 Rust 客户端）没有搬过来。
+- 指引模式的标记层只盖主显示器所在的那块屏幕（和电脑控制一样）。

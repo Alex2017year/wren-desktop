@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { AgentEvent, ChatMessage, ConfirmAnswer, ConfirmRequest, Conversation, Part, Settings, ToolResultContent } from '@shared/types'
 import { COMPUTER_MEMBERS, describeMember, type ComputerMember } from '../computer/driver'
 import type { ComputerPort, InterruptReason } from '../computer/runtime'
+
+/** Guide mode only looks: these computer actions are allowed, everything else is refused. */
+export const GUIDE_MEMBERS = new Set<string>(['screenshot', 'zoom', 'cursor_position', 'wait'])
+export const GUIDE_REFUSAL =
+  'Guide mode: you must not click, type, scroll or press keys. Show the user where to act with screen_point and tell them what to do.'
 import { toolInputSchema, ToolDeclined, type ToolContext, type ToolSpec } from '../tools/types'
 import { systemPrompt } from './systemPrompt'
 import {
@@ -210,7 +215,7 @@ export class AgentRunner {
       conversationId: conv.id,
       ensureComputerSession: async (activity) => {
         if (!conv.computerUse || conv.mode === 'chat') throw new ToolDeclined('Computer use is off in this conversation. Ask the user to turn it on.')
-        await computer.ensure(activity)
+        await computer.ensure(activity, conv.guide ? { readOnly: true } : undefined)
         emit({ conversationId: conv.id, state: { status: 'computer', step, activity } })
       },
       setActivity: (a) => computer.setActivity(a),
@@ -242,6 +247,10 @@ export class AgentRunner {
         }
         try {
           if (!(COMPUTER_MEMBERS as string[]).includes(cc.member)) throw new Error(`Unknown computer action: ${cc.member}`)
+          if (conv.guide && !GUIDE_MEMBERS.has(cc.member)) {
+            fail(GUIDE_REFUSAL)
+            continue
+          }
           const label = describeMember(cc.member, cc.input)
           await ctx.ensureComputerSession(label)
           emit({ conversationId: conv.id, state: { status: 'computer', step, activity: label } })

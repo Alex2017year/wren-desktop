@@ -137,4 +137,18 @@ describe('AgentRunner', () => {
     await s.runner.send('c1', [{ type: 'text', text: 'again' }])
     expect(results(s.conv.messages[1])[0]).toMatchObject({ toolCallId: 'd1', isError: true })
   })
+
+  it('guide mode looks but refuses to act, and starts a read-only session', async () => {
+    const s = setup([
+      () => turn([call('g1', 'screenshot', {}, 'computer'), call('g2', 'left_click', { coordinate: [5, 5] }, 'computer')], 'tool_use'),
+      () => turn([{ type: 'text', text: '点右上角的图标' }], 'end_turn')
+    ])
+    s.conv.guide = true
+    await s.runner.send('c1', [{ type: 'text', text: '蓝牙在哪里开' }])
+    expect(s.ran).toEqual(['screenshot'])
+    expect(s.computer.ensure).toHaveBeenCalledWith(expect.any(String), { readOnly: true })
+    const r = results(s.conv.messages[2])
+    expect(r[1]).toMatchObject({ toolCallId: 'g2', isError: true })
+    expect(JSON.stringify(r[1])).toContain('Guide mode')
+  })
 })

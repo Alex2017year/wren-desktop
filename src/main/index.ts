@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, globalShortcut } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, globalShortcut, session, systemPreferences } from 'electron'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readFile, stat, writeFile } from 'node:fs/promises'
@@ -17,7 +17,9 @@ import type {
   PermissionStatus,
   PluginInput,
   SettingsUpdate,
-  ToolPolicy
+  ToolPolicy,
+  VoiceSettings,
+  VoiceState
 } from '@shared/types'
 import { Store } from './store'
 import { BrowserController } from './browser/controller'
@@ -35,6 +37,8 @@ import { BrowserHistory } from './browser/history'
 import { PluginManager } from './plugins/manager'
 import { ImHub } from './im/hub'
 import { suggestReplies } from './im/suggest'
+import { Companion } from './computer/companion'
+import { VoiceController } from './voice/controller'
 
 // Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
 app.userAgentFallback = app.userAgentFallback
@@ -94,12 +98,39 @@ function createHud(): BrowserWindow {
   return hud
 }
 
+/** Transparent, click-through window that marks where Wren acts or points. */
+function createCompanionWindow(bounds: Electron.Rectangle): BrowserWindow {
+  const win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    show: false,
+    enableLargerThanScreen: true,
+    type: process.platform === 'darwin' ? 'panel' : undefined,
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, sandbox: false }
+  })
+  win.setIgnoreMouseEvents(true)
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  win.setContentProtection(true)
+  load(win, 'companion')
+  return win
+}
+const companion = new Companion(createCompanionWindow)
+
 const computer = new ComputerRuntime({
   helper,
   capturer,
   settings: () => store.getSettings(),
   mainWindow: () => mainWindow,
-  createHud
+  createHud,
+  companion
 })
 
 function makeProvider(): Provider {
@@ -148,7 +179,7 @@ async function confirmDialog(req: ConfirmRequest): Promise<ConfirmAnswer> {
 const runner = new AgentRunner({
   store,
   provider: makeProvider,
-  tools: (conv) => buildTools({ browser, helper, capturer, plugins, im }, conv),
+  tools: (conv) => buildTools({ browser, helper, capturer, plugins, im, companion }, conv),
   system: (conv) => {
     const off = conv.disabledPlugins ?? []
     return systemPrompt({
@@ -158,6 +189,8 @@ const runner = new AgentRunner({
       browser: !off.includes(BUILTIN_BROWSER),
       browserFillOnly: store.getSettings().browserFillOnly,
       im: !off.includes(BUILTIN_IM),
+      guide: !!conv.guide,
+      voice: !!conv.voice,
       plugins: plugins.activeSummaries(off).map((p) => `${p.name} (${p.prefix}*)${p.description ? `: ${p.description}` : ''}`)
     })
   },
@@ -211,6 +244,103 @@ plugins.on('changed', () => send('plugins:changed', plugins.list()))
 
 function errMsg(err: unknown): string {
   return String((err as Error)?.message ?? err)
+}
+
+// ---- Voice control: a global shortcut opens a small bar that listens (idea from Freefall). ----
+let voiceBar: BrowserWindow | null = null
+const VOICE_W = 560
+const VOICE_H = 168
+function pushVoice(state: VoiceState): void {
+  if (voiceBar && !voiceBar.isDestroyed()) voiceBar.webContents.send('voice:state', state)
+}
+function createVoiceBar(): BrowserWindow {
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+  const win = new BrowserWindow({
+    width: VOICE_W,
+    height: VOICE_H,
+    x: Math.round(area.x + (area.width - VOICE_W) / 2),
+    y: Math.round(area.y + area.height - VOICE_H - 72),
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: true,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: true,
+    show: false,
+    type: process.platform === 'darwin' ? 'panel' : undefined,
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, sandbox: false }
+  })
+  win.setAlwaysOnTop(true, 'floating')
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  win.setContentProtection(true)
+  win.on('closed', () => {
+    if (voiceBar === win) voiceBar = null
+  })
+  load(win, 'voice')
+  return win
+}
+
+const voice = new VoiceController({
+  settings: () => store.getSettings(),
+  apiKey: () => store.getVoiceKey(),
+  helper,
+  runner,
+  store,
+  markAct: (at, label) => companion.act(at, label),
+  clearMarks: () => companion.clear(),
+  confirm: async (title, detail) => {
+    const opts = { type: 'question' as const, buttons: ['按下', '不按'], defaultId: 1, cancelId: 1, title, message: title, detail, noLink: true }
+    const r = voiceBar && !voiceBar.isDestroyed() ? await dialog.showMessageBox(voiceBar, opts) : await dialog.showMessageBox(opts)
+    return r.response === 0
+  },
+  conversationChanged: (id) => send('voice:conversation', id),
+  pushState: pushVoice
+})
+
+async function openVoiceBar(): Promise<void> {
+  if (!store.getSettings().voice.enabled) return
+  if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('microphone') !== 'granted') {
+    // Typing in the bar still works if the user says no.
+    await systemPreferences.askForMediaAccess('microphone').catch(() => false)
+  }
+  if (voiceBar && !voiceBar.isDestroyed() && voiceBar.isVisible()) {
+    // Pressing the shortcut again while the bar is up starts a new take.
+    voice.begin()
+    voiceBar.webContents.send('voice:listen')
+    return
+  }
+  if (!voiceBar || voiceBar.isDestroyed()) {
+    voiceBar = createVoiceBar()
+    await new Promise<void>((resolve) => {
+      voiceBar!.webContents.once('did-finish-load', () => resolve())
+      setTimeout(resolve, 3000)
+    })
+  }
+  voice.begin()
+  voiceBar.show()
+  voiceBar.focus()
+  voiceBar.webContents.send('voice:listen')
+}
+
+function closeVoiceBar(): void {
+  voice.cancel()
+  if (voiceBar && !voiceBar.isDestroyed()) voiceBar.hide()
+}
+
+let voiceShortcut: string | null = null
+/** (Re)binds the global shortcut. Returns an error message when the OS refuses it. */
+function bindVoiceShortcut(v: VoiceSettings): string | null {
+  if (voiceShortcut) globalShortcut.unregister(voiceShortcut)
+  voiceShortcut = null
+  if (!v.enabled || !v.shortcut) return null
+  try {
+    if (!globalShortcut.register(v.shortcut, () => void openVoiceBar())) return `快捷键 ${v.shortcut} 被其他应用占用了，换一个试试。`
+  } catch {
+    return `快捷键 ${v.shortcut} 的格式不对。`
+  }
+  voiceShortcut = v.shortcut
+  return null
 }
 
 function createMainWindow(): void {
@@ -276,7 +406,34 @@ async function permissionStatus(): Promise<PermissionStatus> {
 
 function registerIpc(): void {
   ipcMain.handle('settings:get', () => store.getSettings())
-  ipcMain.handle('settings:update', (_e, u: SettingsUpdate) => store.updateSettings(u))
+  ipcMain.handle('settings:update', async (_e, u: SettingsUpdate) => {
+    const before = store.getSettings().voice
+    const next = await store.updateSettings(u)
+    if (u.voice && (before.shortcut !== next.voice.shortcut || before.enabled !== next.voice.enabled)) {
+      const err = bindVoiceShortcut(next.voice)
+      if (err) throw new Error(err)
+    }
+    return next
+  })
+
+  ipcMain.handle('voice:state', () => voice.getState())
+  ipcMain.handle('voice:open', () => openVoiceBar())
+  ipcMain.handle('voice:close', () => closeVoiceBar())
+  ipcMain.handle('voice:cancel', () => voice.cancel())
+  ipcMain.handle('voice:setMode', (_e, mode: VoiceSettings['mode']) => voice.setMode(mode))
+  ipcMain.handle('voice:audio', (_e, data: ArrayBuffer, mime: string) =>
+    voice.handleAudio(new Uint8Array(data), typeof mime === 'string' ? mime : 'audio/webm')
+  )
+  ipcMain.handle('voice:text', (_e, text: string) => voice.handleText(String(text ?? '')))
+  ipcMain.handle('voice:openConversation', () => {
+    const id = voice.getState().conversationId
+    closeVoiceBar()
+    if (!id) return
+    if (!mainWindow || mainWindow.isDestroyed()) createMainWindow()
+    mainWindow?.show()
+    mainWindow?.focus()
+    send('voice:openConversation', id)
+  })
 
   ipcMain.handle('conv:list', () => store.listConversations())
   ipcMain.handle('conv:get', (_e, id: string) => store.getConversation(id))
@@ -444,7 +601,15 @@ app.whenReady().then(async () => {
     ])
   )
   registerIpc()
+  // The microphone is for the voice bar only; other permissions keep Electron's default (allowed).
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
+    if (permission !== 'media') return cb(true)
+    const media = (details as { mediaTypes?: string[] }).mediaTypes ?? []
+    cb(!!voiceBar && !voiceBar.isDestroyed() && wc === voiceBar.webContents && media.length > 0 && media.every((m) => m === 'audio'))
+  })
   createMainWindow()
+  const shortcutErr = bindVoiceShortcut(store.getSettings().voice)
+  if (shortcutErr) console.warn(shortcutErr)
   // Development aid: WREN_SMOKE_SCREENSHOT=/path/out.png saves a picture of the window and quits.
   const shotPath = process.env['WREN_SMOKE_SCREENSHOT']
   if (shotPath)
@@ -453,6 +618,26 @@ app.whenReady().then(async () => {
       if (img) await writeFile(shotPath, img.toPNG())
       app.exit(0)
     }, 6000)
+  // Development aid: WREN_SMOKE_VOICE=/dir opens the voice bar, sends a typed command and a
+  // pointing mark, saves pictures of the bar and the overlay, writes the bar's state and quits.
+  const voiceDir = process.env['WREN_SMOKE_VOICE']
+  if (voiceDir)
+    setTimeout(async () => {
+      await openVoiceBar()
+      await voice.handleText(process.env['WREN_SMOKE_VOICE_TEXT'] ?? '往下滚')
+      const at = screen.getPrimaryDisplay().bounds
+      await companion.point({ x: at.x + 300, y: at.y + 300 }, '1. 点这里', false)
+      await new Promise((r) => setTimeout(r, 800))
+      const bar = await voiceBar?.webContents.capturePage()
+      if (bar) await writeFile(join(voiceDir, 'voice-bar.png'), bar.toPNG())
+      const overlay = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('#companion'))
+      const pic = await overlay?.webContents.capturePage({ x: 200, y: 200, width: 400, height: 200 })
+      if (pic) await writeFile(join(voiceDir, 'companion.png'), pic.toPNG())
+      const marks = await overlay?.webContents.executeJavaScript('document.querySelectorAll(".companion-mark").length')
+      const barText = await voiceBar?.webContents.executeJavaScript('document.querySelector(".voice-bar")?.innerText ?? ""')
+      await writeFile(join(voiceDir, 'voice-state.json'), JSON.stringify({ state: voice.getState(), marks, barText }, null, 2))
+      app.exit(0)
+    }, 4000)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
   })

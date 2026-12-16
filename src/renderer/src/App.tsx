@@ -116,6 +116,21 @@ export function App(): React.JSX.Element {
     return () => offs.forEach((f) => f())
   }, [])
 
+  // Voice bar: a voice conversation changed (show it in the list) or the user asked to open it.
+  useEffect(() => {
+    const offs = [
+      window.wren.voice.onConversation((id) => {
+        void refreshList()
+        if (convId.current === id) void open(id)
+      }),
+      window.wren.voice.onOpenConversation((id) => {
+        void refreshList()
+        void open(id)
+      })
+    ]
+    return () => offs.forEach((f) => f())
+  }, [open, refreshList])
+
   useEffect(
     () =>
       window.wren.agent.onEvent((e: AgentEvent) => {

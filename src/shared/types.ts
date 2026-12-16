@@ -84,6 +84,10 @@ export interface Conversation {
   mode?: ConvMode
   /** Plugin ids switched off for this conversation ('builtin:browser', or a plugin id). */
   disabledPlugins?: string[]
+  /** Guide mode: Wren looks at the screen and points, but never clicks or types. */
+  guide?: boolean
+  /** Started from the voice bar: replies should be short. */
+  voice?: boolean
 }
 
 export interface ConversationSummary {
@@ -114,6 +118,48 @@ export interface Settings {
   browserFillOnly: boolean
   /** How the user likes their IM replies written (tone, length, language). Used for reply suggestions. */
   imReplyStyle: string
+  voice: VoiceSettings
+}
+
+/** Talk to Wren from anywhere: a global shortcut opens a small voice bar. */
+export interface VoiceSettings {
+  enabled: boolean
+  /** Electron accelerator, e.g. "Alt+Space". */
+  shortcut: string
+  /** 'openai': any OpenAI-compatible /audio/transcriptions endpoint. 'local': a Whisper server on this Mac (127.0.0.1 only). */
+  engine: 'openai' | 'local'
+  baseURL: string
+  model: string
+  /** ISO 639-1 code passed to speech-to-text, e.g. "zh"; empty lets the engine detect it. */
+  language: string
+  /** 'drive': Wren acts. 'guide': Wren points and explains, never acts. */
+  mode: 'drive' | 'guide'
+  hasKey: boolean
+}
+
+export type VoicePhase = 'listening' | 'transcribing' | 'working' | 'done' | 'error' | 'idle'
+
+export interface VoiceState {
+  phase: VoicePhase
+  /** What the user said (after speech-to-text). */
+  heard?: string
+  /** One line on what happened: the instant command that ran, or that Wren took it. */
+  status?: string
+  /** Wren's answer when the request went to the agent. */
+  reply?: string
+  /** The conversation the request went to, if any. */
+  conversationId?: string
+  mode: 'drive' | 'guide'
+  /** Speech-to-text is set up; otherwise the bar only offers typing. */
+  sttReady: boolean
+}
+
+/** A mark the companion overlay draws on screen, in global points. */
+export interface CompanionMark {
+  x: number
+  y: number
+  label?: string
+  kind: 'point' | 'act'
 }
 
 export interface SettingsUpdate {
@@ -127,6 +173,7 @@ export interface SettingsUpdate {
   computerApproval?: Settings['computerApproval']
   browserFillOnly?: boolean
   imReplyStyle?: string
+  voice?: Partial<Omit<VoiceSettings, 'hasKey'>> & { apiKey?: string | null }
 }
 
 export type AgentState =
@@ -155,6 +202,8 @@ export interface PermissionStatus {
 export interface HudState {
   activity: string
   paused: boolean
+  /** Guide mode: Wren is only looking and pointing. */
+  guide?: boolean
 }
 
 // ---------- plugins (MCP servers) ----------
