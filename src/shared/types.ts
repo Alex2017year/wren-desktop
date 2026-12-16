@@ -369,7 +369,7 @@ export interface BrowserHistoryEntry {
   lastVisit: number
 }
 
-export type PanelTabKind = 'new' | 'web' | 'im'
+export type PanelTabKind = 'new' | 'web' | 'im' | 'deck'
 
 export interface BrowserTabInfo {
   id: string
@@ -541,4 +541,107 @@ export interface GroundedMetricsSummary {
   factEdits: number
   /** Average share of the text the user changed, 0..1. */
   avgEditRatio: number | null
+}
+
+// ---- 更新 PPT 指标页（P1） ----
+
+export interface DeckDataInfo {
+  path: string
+  name: string
+  rows: number
+  columns: string[]
+  dateColumn: string | null
+  from: string | null
+  to: string | null
+  daily: boolean
+  /** Left out by the user ("摘除"): kept in the list, not used. */
+  removed: boolean
+}
+
+export interface DeckPeriod {
+  from: string
+  to: string
+  prevFrom?: string
+  prevTo?: string
+}
+
+export interface DeckSource {
+  file: string
+  column: string
+  fn: string
+  period: 'cur' | 'prev'
+  from: string
+  to: string
+  rows: number
+  value: number
+}
+
+export interface DeckIssue {
+  level: 'block' | 'warn'
+  text: string
+  slot?: string
+}
+
+export type DeckSlotStatus = 'changed' | 'same' | 'kept' | 'missing' | 'unmapped' | 'error'
+
+export interface DeckSlot {
+  id: string
+  kind: 'number' | 'period' | 'days' | 'word'
+  label: string
+  context: string
+  oldText: string
+  formula: string | null
+  formulaFrom: 'auto' | 'model' | 'user' | 'text' | null
+  why: string
+  newText: string | null
+  newValue: number | null
+  oldValue: number | null
+  sources: DeckSource[]
+  status: DeckSlotStatus
+  issues: DeckIssue[]
+  /** The user chose to keep the old text. */
+  kept: boolean
+  /** For a "word" slot: whether the user accepted the suggested wording. */
+  accepted?: boolean
+}
+
+export interface DeckAnalysis {
+  id: string
+  pptx: string
+  pptxName: string
+  slides: { index: number; title: string }[]
+  slideIndex: number
+  slideTitle: string
+  data: DeckDataInfo[]
+  period: DeckPeriod | null
+  slots: DeckSlot[]
+  issues: DeckIssue[]
+  ok: boolean
+  changed: number
+  usedModel: boolean
+  ms: number
+}
+
+export interface DeckRequest {
+  pptx: string
+  data: string[]
+  slide?: string
+  period?: DeckPeriod
+}
+
+export type DeckEdit =
+  | { kind: 'formula'; slot: string; formula: string | null }
+  | { kind: 'keep'; slot: string; keep: boolean }
+  | { kind: 'text'; slot: string; text: string | null }
+  | { kind: 'accept'; slot: string; accept: boolean }
+  | { kind: 'removeData'; path: string; removed: boolean }
+  | { kind: 'period'; period: DeckPeriod }
+
+export interface DeckWriteResult {
+  path: string
+  name: string
+  changed: number
+  verified: number
+  mismatches: string[]
+  untouchedSlides: boolean
 }
