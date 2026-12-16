@@ -34,7 +34,8 @@ import { ComputerRuntime } from './computer/runtime'
 import { AgentRunner } from './agent/runner'
 import { AnthropicProvider } from './agent/providers/anthropic'
 import { OpenAIProvider } from './agent/providers/openai'
-import { deepseekAcceptsImages } from './agent/models'
+import { deepseekAcceptsImages, deepseekEffortFor } from './agent/models'
+import { effectiveEngine } from './voice/stt'
 import type { Provider } from './agent/providers/types'
 import { buildTools, BUILTIN_BROWSER, BUILTIN_IM } from './tools/registry'
 import { systemPrompt } from './agent/systemPrompt'
@@ -148,7 +149,7 @@ const computer = new ComputerRuntime({
   companion
 })
 
-function makeProvider(): Provider {
+function makeProvider(conv?: Conversation): Provider {
   const s = store.getSettings()
   if (s.provider === 'openai')
     return new OpenAIProvider({ apiKey: store.getApiKey('openai') ?? null, baseURL: s.openai.baseURL, model: s.openai.model })
@@ -158,7 +159,7 @@ function makeProvider(): Provider {
       apiKey: store.getApiKey('deepseek') ?? process.env.DEEPSEEK_API_KEY ?? null,
       baseURL: s.deepseek.baseURL || 'https://api.deepseek.com',
       model: s.deepseek.model,
-      extraBody: { reasoning_effort: s.deepseek.effort },
+      extraBody: { reasoning_effort: deepseekEffortFor(s.deepseek.effort, !!conv?.voice) },
       history: { reasoningContent: s.deepseek.effort !== 'none', images: deepseekAcceptsImages(s.deepseek.model) }
     })
   return new AnthropicProvider({
@@ -193,7 +194,7 @@ async function confirmDialog(req: ConfirmRequest): Promise<ConfirmAnswer> {
 
 const runner = new AgentRunner({
   store,
-  provider: makeProvider,
+  provider: (_settings, conv) => makeProvider(conv),
   tools: (conv) => buildTools({ browser, helper, capturer, plugins, im, companion }, conv),
   system: (conv) => {
     const off = conv.disabledPlugins ?? []
@@ -348,7 +349,10 @@ function createVoiceBar(): BrowserWindow {
 
 const voice = new VoiceController({
   settings: () => store.getSettings(),
-  apiKey: () => store.getVoiceKey(),
+  // DeepSeek speech-to-text falls back to the DeepSeek model key, so one key covers both.
+  apiKey: () =>
+    store.getVoiceKey() ??
+    (effectiveEngine(store.getSettings().voice) === 'deepseek' ? (store.getApiKey('deepseek') ?? process.env.DEEPSEEK_API_KEY) : undefined),
   helper,
   runner,
   store,

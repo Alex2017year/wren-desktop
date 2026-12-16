@@ -1,10 +1,9 @@
 import { BrowserWindow, dialog, globalShortcut, screen } from 'electron'
 import type { HudState } from '@shared/types'
+import { takeoverDistance } from './voicePolicy'
 
 export const STOP_SHORTCUT = 'CommandOrControl+Shift+Escape'
 
-/** How far (points) the pointer may drift from where the agent left it before we call it a takeover. */
-const TAKEOVER_DISTANCE = 24
 /** Ignore pointer movement this long after an agent mouse action (events settle, momentum scroll). */
 const SETTLE_MS = 350
 
@@ -30,6 +29,8 @@ export class ComputerSession {
   private agentBusy = false
   private lastAgentAt = 0
   private minimized = false
+  /** How far (points) the pointer may drift from where the agent left it before we call it a takeover. */
+  private takeoverAt = takeoverDistance(false)
   active = false
 
   constructor(private cb: SessionCallbacks) {
@@ -66,7 +67,8 @@ export class ComputerSession {
   }
 
   /** readOnly (guide mode): Wren only looks, so the pointer is not watched for a takeover. */
-  start(readOnly = false): void {
+  start(readOnly = false, distance = takeoverDistance(false)): void {
+    this.takeoverAt = distance
     if (this.active) {
       if (!readOnly && !this.poll) this.poll = setInterval(() => this.checkPointer(), 120)
       return
@@ -85,7 +87,7 @@ export class ComputerSession {
     if (Date.now() - this.lastAgentAt < SETTLE_MS) return
     const p = screen.getCursorScreenPoint()
     const d = Math.hypot(p.x - this.agentPoint.x, p.y - this.agentPoint.y)
-    if (d > TAKEOVER_DISTANCE) this.cb.onInterrupt('takeover')
+    if (d > this.takeoverAt) this.cb.onInterrupt('takeover')
   }
 
   agentMouseStart(): void {

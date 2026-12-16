@@ -32,6 +32,27 @@ export interface HistoryOptions {
 
 const IMAGE_OMITTED = '[image omitted: this model does not accept images]'
 
+/**
+ * JSON Schema that strict OpenAI-compatible servers accept. Draft-7 tuples (`items: [A, B]`, what
+ * zod emits for z.tuple) are refused by DeepSeek ("is not of types boolean, object"), so a tuple
+ * becomes one `items` schema plus a fixed length. Applied to every tool, MCP tools included.
+ */
+export function portableSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(portableSchema)
+  if (!schema || typeof schema !== 'object') return schema
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) out[k] = portableSchema(v)
+  const items = out.items
+  if (Array.isArray(items)) {
+    const uniq = items.filter((it, i) => items.findIndex((o) => JSON.stringify(o) === JSON.stringify(it)) === i)
+    out.items = uniq.length === 1 ? uniq[0] : { anyOf: uniq }
+    if (out.minItems === undefined) out.minItems = items.length
+    if (out.maxItems === undefined) out.maxItems = items.length
+    delete out.additionalItems
+  }
+  return out
+}
+
 const dataUrl = (img: ImageData): string => `data:${img.mediaType};base64,${img.data}`
 
 /** Any OpenAI-compatible Chat Completions endpoint (OpenAI, a local server, a gateway). */
@@ -54,7 +75,7 @@ export class OpenAIProvider implements Provider {
   async runTurn(input: TurnInput): Promise<TurnOutput> {
     const tools: ChatCompletionTool[] = input.tools.map((t) => ({
       type: 'function',
-      function: { name: t.name, description: t.description, parameters: t.inputSchema }
+      function: { name: t.name, description: t.description, parameters: portableSchema(t.inputSchema) as Record<string, unknown> }
     }))
     if (input.computer)
       tools.push({
@@ -62,7 +83,7 @@ export class OpenAIProvider implements Provider {
         function: {
           name: 'computer',
           description: 'Control the computer: screenshot, zoom, mouse, keyboard, scroll, wait. Coordinates are pixels in the latest screenshot.',
-          parameters: inputSchema(COMPUTER_TOOL_SCHEMA)
+          parameters: portableSchema(inputSchema(COMPUTER_TOOL_SCHEMA)) as Record<string, unknown>
         }
       })
 

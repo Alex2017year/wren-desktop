@@ -1,3 +1,4 @@
+import type { DeepSeekEffort } from '@shared/types'
 /** Model capability checks for the Anthropic adapter. Unknown models get the conservative path. */
 
 /** Models that take the `computer_toolset_20260801` tool. */
@@ -24,3 +25,7 @@ export const ANTHROPIC_MODEL_CHOICES = [
 export const DEEPSEEK_MODEL_CHOICES = ['deepseek-flash', 'deepseek-v4-pro']
 const DEEPSEEK_IMAGE_MODELS = /^deepseek-(flash|.*vision)/
 export const deepseekAcceptsImages = (model: string): boolean => DEEPSEEK_IMAGE_MODELS.test(model)
+
+/** Voice commands want quick steps: lighter DeepSeek thinking, unless the user turned thinking off. */
+export const deepseekEffortFor = (effort: DeepSeekEffort, voice: boolean): DeepSeekEffort =>
+  voice && effort !== 'none' ? 'low' : effort

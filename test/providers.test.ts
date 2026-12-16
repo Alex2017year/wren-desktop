@@ -112,3 +112,27 @@ describe('DeepSeek history conversion', () => {
     expect(json).toContain('image omitted')
   })
 })
+
+describe('portable tool schemas for strict OpenAI-compatible servers', () => {
+  it('rewrites tuple items as one items schema with a fixed length, everywhere in the tree', async () => {
+    const { portableSchema } = await import('../src/main/agent/providers/openai')
+    const { inputSchema } = await import('../src/main/tools/types')
+    const { COMPUTER_TOOL_SCHEMA } = await import('../src/main/computer/driver')
+    const out = portableSchema(inputSchema(COMPUTER_TOOL_SCHEMA)) as { properties: Record<string, Record<string, unknown>> }
+    const coord = out.properties.coordinate
+    expect(Array.isArray(coord.items)).toBe(false)
+    expect(coord.items).toEqual({ type: 'number' })
+    expect(coord.minItems).toBe(2)
+    expect(coord.maxItems).toBe(2)
+    expect(coord.additionalItems).toBeUndefined()
+    expect(JSON.stringify(out)).not.toMatch(/"items":\[/)
+  })
+
+  it('merges mixed tuple member types with anyOf', async () => {
+    const { portableSchema } = await import('../src/main/agent/providers/openai')
+    const out = portableSchema({ type: 'object', properties: { p: { type: 'array', items: [{ type: 'number' }, { type: 'string' }] } } }) as {
+      properties: { p: { items: unknown } }
+    }
+    expect(out.properties.p.items).toEqual({ anyOf: [{ type: 'number' }, { type: 'string' }] })
+  })
+})

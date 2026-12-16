@@ -5,6 +5,7 @@ import { ComputerDriver, type ComputerMember } from './driver'
 import type { MacHelper } from './macHelper'
 import type { ScreenCapturer } from './screen'
 import { ComputerSession } from './session'
+import { takeoverDistance, voiceApprovalStillValid, VOICE_APPROVAL_MS } from './voicePolicy'
 import type { Companion } from './companion'
 
 export type InterruptReason = 'takeover' | 'stopped'
@@ -16,8 +17,10 @@ export interface ComputerPort {
   /**
    * Ask for approval (per settings) and show the HUD. Throws ToolDeclined if the user says no.
    * readOnly (guide mode): only looks at the screen, so no approval and no takeover watch.
+   * voice: a voice conversation; one approval covers follow-up voice commands for a few minutes,
+   * and small pointer movements do not count as a takeover.
    */
-  ensure(activity: string, opts?: { readOnly?: boolean }): Promise<void>
+  ensure(activity: string, opts?: { readOnly?: boolean; voice?: boolean }): Promise<void>
   run(member: ComputerMember, input: unknown, signal: AbortSignal): Promise<ToolResultContent[]>
   setActivity(activity: string): void
   endTurn(): void
@@ -37,6 +40,8 @@ export class ComputerRuntime implements ComputerPort {
   private session: ComputerSession | null = null
   private approved = false
   private readOnly = false
+  /** Until when a voice approval covers new voice turns. */
+  private voiceApprovedUntil = 0
   private onInterrupt: (r: InterruptReason) => void = () => {}
   private driver: ComputerDriver
 
@@ -61,7 +66,7 @@ export class ComputerRuntime implements ComputerPort {
     this.approved = false
   }
 
-  async ensure(activity: string, opts: { readOnly?: boolean } = {}): Promise<void> {
+  async ensure(activity: string, opts: { readOnly?: boolean; voice?: boolean } = {}): Promise<void> {
     if (process.platform !== 'darwin') throw new Error('Computer use needs macOS.')
     if (!this.deps.helper.available) throw new Error('The macctl helper is missing. Build it with `npm run helper:build`.')
     const s = this.deps.settings()
@@ -84,13 +89,17 @@ export class ComputerRuntime implements ComputerPort {
       this.setActivity(activity)
       return
     }
+    const voice = !!opts.voice
+    if (!this.approved && voiceApprovalStillValid({ voice, approvedUntil: this.voiceApprovedUntil, now: Date.now() })) this.approved = true
     if (!this.approved) {
       if (!(await this.session.approve(activity))) throw new ToolDeclined('The user did not allow computer control. Ask what they want instead.')
       this.approved = true
     } else if (s.computerApproval === 'every') {
       if (!(await this.session.confirmAction(activity))) throw new ToolDeclined('The user declined this action.')
     }
-    this.session.start(false)
+    // Each voice action extends the window, so a spoken back-and-forth is asked about once.
+    if (voice) this.voiceApprovedUntil = Date.now() + VOICE_APPROVAL_MS
+    this.session.start(false, takeoverDistance(voice))
     this.setActivity(activity)
   }
 

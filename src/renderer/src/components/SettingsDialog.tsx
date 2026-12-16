@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { IconChat, IconFolder, IconGlobe, IconMic, IconMonitor, IconSparkle } from './icons'
 import type { KnowledgeFolder, DeepSeekEffort, Effort, PermissionStatus, Settings, SettingsUpdate } from '@shared/types'
 
 import { CLAUDE_MODELS as MODELS, EFFORTS as EFFORT_LIST } from './Composer'
@@ -6,6 +7,17 @@ import { CLAUDE_MODELS as MODELS, EFFORTS as EFFORT_LIST } from './Composer'
 const CLAUDE_MODELS = MODELS.map((m) => m.id)
 const EFFORTS: Effort[] = EFFORT_LIST.map((e) => e.id)
 const DEEPSEEK_MODELS = ['deepseek-flash', 'deepseek-v4-pro']
+
+type Tab = 'model' | 'personal' | 'voice' | 'knowledge' | 'computer' | 'browser'
+/** Left-hand categories, like ChatGPT's and Claude's settings. All tabs share one draft and one Save. */
+const TABS: Array<{ id: Tab; label: string; icon: (p: { size?: number }) => React.JSX.Element }> = [
+  { id: 'model', label: '模型', icon: IconSparkle },
+  { id: 'personal', label: '个性化', icon: IconChat },
+  { id: 'voice', label: '语音', icon: IconMic },
+  { id: 'knowledge', label: '知识库', icon: IconFolder },
+  { id: 'computer', label: '电脑控制', icon: IconMonitor },
+  { id: 'browser', label: '浏览器', icon: IconGlobe }
+]
 const DEEPSEEK_EFFORTS: Array<{ value: DeepSeekEffort; label: string }> = [
   { value: 'none', label: '关闭思考' },
   { value: 'low', label: 'low' },
@@ -43,6 +55,7 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
   const [vMode, setVMode] = useState(s.voice.mode)
   const [vKey, setVKey] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [tab, setTab] = useState<Tab>('model')
 
   useEffect(() => {
     void window.wren.permissions.check().then(setPerm)
@@ -80,7 +93,9 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
     setVEngine(e)
     // Swap in the usual address for the engine unless the user typed their own.
     if (e === 'local' && (!vBase || vBase === 'https://api.openai.com/v1')) setVBase('http://127.0.0.1:8178/v1')
-    if (e === 'openai' && (!vBase || vBase.startsWith('http://127.0.0.1'))) setVBase('https://api.openai.com/v1')
+    if (e === 'openai' && (!vBase || vBase.startsWith('http://127.0.0.1') || vBase.includes('deepseek.com'))) setVBase('https://api.openai.com/v1')
+    if (e === 'deepseek' && (!vBase || vBase.startsWith('http://127.0.0.1') || vBase.includes('openai.com'))) setVBase('https://api.deepseek.com')
+    if (e === 'local' && vBase.includes('deepseek.com')) setVBase('http://127.0.0.1:8178/v1')
     if (e === 'local' && vModel.startsWith('gpt-')) setVModel('whisper-1')
     if (e === 'openai' && vModel === 'whisper-1') setVModel('gpt-4o-mini-transcribe')
   }
@@ -99,218 +114,261 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
 
   return (
     <div className="modal-back" onMouseDown={props.onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
-        <h2>设置</h2>
-        <label>
-          模型服务
-          <select value={provider} onChange={(e) => setProvider(e.target.value as Settings['provider'])}>
-            <option value="anthropic">Anthropic（Claude）</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="openai">OpenAI 兼容接口</option>
-          </select>
-        </label>
-        {provider === 'anthropic' ? (
-          <fieldset>
-            <label>
-              模型
-              <input list="claude-models" value={aModel} onChange={(e) => setAModel(e.target.value)} />
-              <datalist id="claude-models">
-                {CLAUDE_MODELS.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </label>
-            <label>
-              思考力度（effort）
-              <select value={effort} onChange={(e) => setEffort(e.target.value as Effort)}>
-                {EFFORTS.map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              API Key
-              <input
-                type="password"
-                value={aKey}
-                placeholder={s.anthropic.hasKey ? '已保存（留空不变）' : '留空则用 ant auth login 或 ANTHROPIC_API_KEY'}
-                onChange={(e) => setAKey(e.target.value)}
-              />
-            </label>
-            {s.anthropic.hasKey && (
-              <button className="link" onClick={() => void props.onSave({ anthropic: { apiKey: null } })}>
-                清除已保存的 Key
-              </button>
+      <div className="modal settings" onMouseDown={(e) => e.stopPropagation()}>
+        <nav className="settings-nav" aria-label="设置分类">
+          <h2>设置</h2>
+          {TABS.map((t) => (
+            <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)}>
+              <t.icon size={16} />
+              {t.label}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-main">
+          <h3 className="settings-title">{TABS.find((t) => t.id === tab)?.label}</h3>
+          <div className="settings-body">
+            {tab === 'model' && (
+              <>
+              <label>
+                模型服务
+                <select value={provider} onChange={(e) => setProvider(e.target.value as Settings['provider'])}>
+                  <option value="anthropic">Anthropic（Claude）</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="openai">OpenAI 兼容接口</option>
+                </select>
+              </label>
+              {provider === 'anthropic' ? (
+                <fieldset>
+                  <label>
+                    模型
+                    <input list="claude-models" value={aModel} onChange={(e) => setAModel(e.target.value)} />
+                    <datalist id="claude-models">
+                      {CLAUDE_MODELS.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </label>
+                  <label>
+                    思考力度（effort）
+                    <select value={effort} onChange={(e) => setEffort(e.target.value as Effort)}>
+                      {EFFORTS.map((x) => (
+                        <option key={x}>{x}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    API Key
+                    <input
+                      type="password"
+                      value={aKey}
+                      placeholder={s.anthropic.hasKey ? '已保存（留空不变）' : '留空则用 ant auth login 或 ANTHROPIC_API_KEY'}
+                      onChange={(e) => setAKey(e.target.value)}
+                    />
+                  </label>
+                  {s.anthropic.hasKey && (
+                    <button className="link" onClick={() => void props.onSave({ anthropic: { apiKey: null } })}>
+                      清除已保存的 Key
+                    </button>
+                  )}
+                  <label>
+                    Base URL（可选）
+                    <input value={aBase} placeholder="https://api.anthropic.com" onChange={(e) => setABase(e.target.value)} />
+                  </label>
+                </fieldset>
+              ) : provider === 'deepseek' ? (
+                <fieldset>
+                  <label>
+                    模型
+                    <input list="deepseek-models" value={dModel} onChange={(e) => setDModel(e.target.value)} />
+                    <datalist id="deepseek-models">
+                      {DEEPSEEK_MODELS.map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </label>
+                  <p className="muted">deepseek-flash 能看图（截图、元素截图）；deepseek-v4-pro 只收文字，图片会被略过，电脑控制只能靠辅助功能控件树。</p>
+                  <label>
+                    思考力度（reasoning_effort）
+                    <select value={dEffort} onChange={(e) => setDEffort(e.target.value as DeepSeekEffort)}>
+                      {DEEPSEEK_EFFORTS.map((x) => (
+                        <option key={x.value} value={x.value}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    API Key
+                    <input
+                      type="password"
+                      value={dKey}
+                      placeholder={s.deepseek.hasKey ? '已保存（留空不变）' : '留空则用 DEEPSEEK_API_KEY 环境变量'}
+                      onChange={(e) => setDKey(e.target.value)}
+                    />
+                  </label>
+                  {s.deepseek.hasKey && (
+                    <button className="link" onClick={() => void props.onSave({ deepseek: { apiKey: null } })}>
+                      清除已保存的 Key
+                    </button>
+                  )}
+                  <label>
+                    Base URL
+                    <input value={dBase} placeholder="https://api.deepseek.com" onChange={(e) => setDBase(e.target.value)} />
+                  </label>
+                </fieldset>
+              ) : (
+                <fieldset>
+                  <label>
+                    模型
+                    <input value={oModel} onChange={(e) => setOModel(e.target.value)} />
+                  </label>
+                  <label>
+                    API Key
+                    <input type="password" value={oKey} placeholder={s.openai.hasKey ? '已保存（留空不变）' : ''} onChange={(e) => setOKey(e.target.value)} />
+                  </label>
+                  <label>
+                    Base URL
+                    <input value={oBase} onChange={(e) => setOBase(e.target.value)} />
+                  </label>
+                </fieldset>
+              )}
+                <h4 className="settings-sub">运行</h4>
+              <label>
+                每条消息最多步数
+                <input type="number" min={1} max={300} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} />
+              </label>
+              </>
             )}
-            <label>
-              Base URL（可选）
-              <input value={aBase} placeholder="https://api.anthropic.com" onChange={(e) => setABase(e.target.value)} />
-            </label>
-          </fieldset>
-        ) : provider === 'deepseek' ? (
-          <fieldset>
-            <label>
-              模型
-              <input list="deepseek-models" value={dModel} onChange={(e) => setDModel(e.target.value)} />
-              <datalist id="deepseek-models">
-                {DEEPSEEK_MODELS.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </label>
-            <p className="muted">deepseek-flash 能看图（截图、元素截图）；deepseek-v4-pro 只收文字，图片会被略过，电脑控制只能靠辅助功能控件树。</p>
-            <label>
-              思考力度（reasoning_effort）
-              <select value={dEffort} onChange={(e) => setDEffort(e.target.value as DeepSeekEffort)}>
-                {DEEPSEEK_EFFORTS.map((x) => (
-                  <option key={x.value} value={x.value}>
-                    {x.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              API Key
-              <input
-                type="password"
-                value={dKey}
-                placeholder={s.deepseek.hasKey ? '已保存（留空不变）' : '留空则用 DEEPSEEK_API_KEY 环境变量'}
-                onChange={(e) => setDKey(e.target.value)}
-              />
-            </label>
-            {s.deepseek.hasKey && (
-              <button className="link" onClick={() => void props.onSave({ deepseek: { apiKey: null } })}>
-                清除已保存的 Key
-              </button>
+            {tab === 'personal' && (
+              <>
+              <label>
+                我平时怎么回消息（回复建议会照这个写）
+                <textarea
+                  rows={3}
+                  value={replyStyle}
+                  placeholder="例如：简短、口语化，不用敬语；跟客户说话礼貌一点；中文聊天用中文回"
+                  onChange={(e) => setReplyStyle(e.target.value)}
+                />
+              </label>
+              </>
             )}
-            <label>
-              Base URL
-              <input value={dBase} placeholder="https://api.deepseek.com" onChange={(e) => setDBase(e.target.value)} />
-            </label>
-          </fieldset>
-        ) : (
-          <fieldset>
-            <label>
-              模型
-              <input value={oModel} onChange={(e) => setOModel(e.target.value)} />
-            </label>
-            <label>
-              API Key
-              <input type="password" value={oKey} placeholder={s.openai.hasKey ? '已保存（留空不变）' : ''} onChange={(e) => setOKey(e.target.value)} />
-            </label>
-            <label>
-              Base URL
-              <input value={oBase} onChange={(e) => setOBase(e.target.value)} />
-            </label>
-          </fieldset>
-        )}
-        <h3>IM 回复</h3>
-        <label>
-          我平时怎么回消息（回复建议会照这个写）
-          <textarea
-            rows={3}
-            value={replyStyle}
-            placeholder="例如：简短、口语化，不用敬语；跟客户说话礼貌一点；中文聊天用中文回"
-            onChange={(e) => setReplyStyle(e.target.value)}
-          />
-        </label>
-        <h3>知识源</h3>
-        <KnowledgeSection />
-        <h3>浏览器</h3>
-        <label className="check">
-          <input type="checkbox" checked={fillOnly} onChange={(e) => setFillOnly(e.target.checked)} />
-          只填模式：AI 只填表单，不点提交、保存、发送，也不按回车；填过的字段会描黄框，由我检查后自己提交
-        </label>
-        <h3>电脑控制</h3>
-        <label>
-          确认方式
-          <select value={approval} onChange={(e) => setApproval(e.target.value as Settings['computerApproval'])}>
-            <option value="session">每次任务开始前问一次</option>
-            <option value="every">每一步都问</option>
-          </select>
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={hideWin} onChange={(e) => setHideWin(e.target.checked)} />
-          操作期间把 Wren 主窗口最小化
-        </label>
-        <label>
-          截图最长边（像素）
-          <input type="number" min={640} max={2576} value={maxEdge} onChange={(e) => setMaxEdge(Number(e.target.value))} />
-        </label>
-        <label>
-          每条消息最多步数
-          <input type="number" min={1} max={300} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} />
-        </label>
-        <div className="perms">
-          {perm?.platform !== 'darwin' ? (
-            <p className="muted">电脑控制只在 macOS 上可用。</p>
-          ) : !perm.helperFound ? (
-            <p className="muted">没找到 macctl 助手，先运行 npm run helper:build。</p>
-          ) : (
-            <>
-              {permRow('辅助功能', perm.accessibility, 'accessibility')}
-              {permRow('屏幕录制', perm.screenRecording, 'screenRecording')}
-              <p className="muted">授权后需要重启 Wren。开发时权限要给运行 npm run dev 的终端或编辑器。</p>
-            </>
-          )}
-        </div>
-        <h3>语音操控</h3>
-        <label className="check">
-          <input type="checkbox" checked={vOn} onChange={(e) => setVOn(e.target.checked)} />
-          按全局快捷键打开语音条，说一句话让 Wren 操作电脑或指给你看
-        </label>
-        <label>
-          快捷键
-          <input value={vShortcut} placeholder="Alt+Space" onChange={(e) => setVShortcut(e.target.value)} />
-        </label>
-        <label>
-          默认模式
-          <select value={vMode} onChange={(e) => setVMode(e.target.value as Settings['voice']['mode'])}>
-            <option value="drive">执行：Wren 直接操作</option>
-            <option value="guide">指引：只在屏幕上指给你看，不动手</option>
-          </select>
-        </label>
-        <label>
-          语音识别
-          <select value={vEngine} onChange={(e) => pickEngine(e.target.value as Settings['voice']['engine'])}>
-            <option value="openai">OpenAI 兼容接口（/audio/transcriptions）</option>
-            <option value="local">本机 whisper 服务（声音不出这台电脑）</option>
-          </select>
-        </label>
-        <label>
-          接口地址
-          <input value={vBase} onChange={(e) => setVBase(e.target.value)} />
-        </label>
-        {vEngine === 'local' && <p className="muted">只接受 127.0.0.1 或 localhost 上的地址，例如 whisper.cpp 的 whisper-server。</p>}
-        <label>
-          识别模型
-          <input value={vModel} onChange={(e) => setVModel(e.target.value)} />
-        </label>
-        <label>
-          语言（留空自动识别）
-          <input value={vLang} placeholder="zh" onChange={(e) => setVLang(e.target.value)} />
-        </label>
-        {vEngine === 'openai' && (
-          <>
-            <label>
-              识别用的 API Key
-              <input type="password" value={vKey} placeholder={s.voice.hasKey ? '已保存（留空不变）' : ''} onChange={(e) => setVKey(e.target.value)} />
-            </label>
-            {s.voice.hasKey && (
-              <button className="link" onClick={() => void props.onSave({ voice: { apiKey: null } })}>
-                清除已保存的 Key
-              </button>
+            {tab === 'voice' && (
+              <>
+              <label className="check">
+                <input type="checkbox" checked={vOn} onChange={(e) => setVOn(e.target.checked)} />
+                按全局快捷键打开语音条，说一句话让 Wren 操作电脑或指给你看
+              </label>
+              <label>
+                快捷键
+                <input value={vShortcut} placeholder="Alt+Space" onChange={(e) => setVShortcut(e.target.value)} />
+              </label>
+              <label>
+                默认模式
+                <select value={vMode} onChange={(e) => setVMode(e.target.value as Settings['voice']['mode'])}>
+                  <option value="drive">执行：Wren 直接操作</option>
+                  <option value="guide">指引：只在屏幕上指给你看，不动手</option>
+                </select>
+              </label>
+              <label>
+                语音识别
+                <select value={vEngine} onChange={(e) => pickEngine(e.target.value as Settings['voice']['engine'])}>
+                  <option value="openai">OpenAI 兼容接口（/audio/transcriptions）</option>
+                  <option value="deepseek">DeepSeek 语音识别（可直接用 DeepSeek 的 Key）</option>
+                  <option value="local">本机 whisper 服务（声音不出这台电脑）</option>
+                </select>
+              </label>
+              <label>
+                接口地址
+                <input value={vBase} onChange={(e) => setVBase(e.target.value)} />
+              </label>
+              {vEngine === 'local' && <p className="muted">只接受 127.0.0.1 或 localhost 上的地址，例如 whisper.cpp 的 whisper-server。</p>}
+              {vEngine === 'deepseek' && <p className="muted">自动识别语言，不用选模型。单次录音最长 120 秒。</p>}
+              {vEngine !== 'deepseek' && (
+                <>
+                  <label>
+                    识别模型
+                    <input value={vModel} onChange={(e) => setVModel(e.target.value)} />
+                  </label>
+                  <label>
+                    语言（留空自动识别）
+                    <input value={vLang} placeholder="zh" onChange={(e) => setVLang(e.target.value)} />
+                  </label>
+                </>
+              )}
+              {vEngine !== 'local' && (
+                <>
+                  <label>
+                    识别用的 API Key
+                    <input
+                      type="password"
+                      value={vKey}
+                      placeholder={s.voice.hasKey ? '已保存（留空不变）' : vEngine === 'deepseek' ? '留空则用 DeepSeek 模型的 Key' : ''}
+                      onChange={(e) => setVKey(e.target.value)}
+                    />
+                  </label>
+                  {s.voice.hasKey && (
+                    <button className="link" onClick={() => void props.onSave({ voice: { apiKey: null } })}>
+                      清除已保存的 Key
+                    </button>
+                  )}
+                </>
+              )}
+              </>
             )}
-          </>
-        )}
-        {saveError && <p className="error-text">{saveError}</p>}
-        <div className="modal-actions">
-          <button className="btn" onClick={props.onClose}>
-            取消
-          </button>
-          <button className="btn primary" onClick={() => void save()}>
-            保存
-          </button>
+            {tab === 'knowledge' && <KnowledgeSection />}
+            {tab === 'computer' && (
+              <>
+              <label>
+                确认方式
+                <select value={approval} onChange={(e) => setApproval(e.target.value as Settings['computerApproval'])}>
+                  <option value="session">每次任务开始前问一次</option>
+                  <option value="every">每一步都问</option>
+                </select>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={hideWin} onChange={(e) => setHideWin(e.target.checked)} />
+                操作期间把 Wren 主窗口最小化
+              </label>
+              <label>
+                截图最长边（像素）
+                <input type="number" min={640} max={2576} value={maxEdge} onChange={(e) => setMaxEdge(Number(e.target.value))} />
+              </label>
+              <h4 className="settings-sub">系统权限</h4>
+              <div className="perms">
+                {perm?.platform !== 'darwin' ? (
+                  <p className="muted">电脑控制只在 macOS 上可用。</p>
+                ) : !perm.helperFound ? (
+                  <p className="muted">没找到 macctl 助手，先运行 npm run helper:build。</p>
+                ) : (
+                  <>
+                    {permRow('辅助功能', perm.accessibility, 'accessibility')}
+                    {permRow('屏幕录制', perm.screenRecording, 'screenRecording')}
+                    <p className="muted">授权后需要重启 Wren。开发时权限要给运行 npm run dev 的终端或编辑器。</p>
+                  </>
+                )}
+              </div>
+              </>
+            )}
+            {tab === 'browser' && (
+              <>
+              <label className="check">
+                <input type="checkbox" checked={fillOnly} onChange={(e) => setFillOnly(e.target.checked)} />
+                只填模式：AI 只填表单，不点提交、保存、发送，也不按回车；填过的字段会描黄框，由我检查后自己提交
+              </label>
+              </>
+            )}
+          </div>
+          <div className="settings-footer">
+            {saveError && <p className="error-text">{saveError}</p>}
+            <div className="modal-actions">
+              <button className="btn" onClick={props.onClose}>
+                取消
+              </button>
+              <button className="btn primary" onClick={() => void save()}>
+                保存
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
