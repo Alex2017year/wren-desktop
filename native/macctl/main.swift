@@ -326,8 +326,12 @@ func findApp(_ q: String) -> NSRunningApplication? {
     let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
     if let pid = Int32(q) { return NSRunningApplication(processIdentifier: pid) }
     let lq = q.lowercased()
+    // The bundle's file name is the English name ("Finder"), even when the shown name is 访达.
+    let fileName = { (a: NSRunningApplication) in (a.bundleURL?.deletingPathExtension().lastPathComponent ?? "").lowercased() }
     return apps.first { ($0.bundleIdentifier ?? "").lowercased() == lq }
         ?? apps.first { ($0.localizedName ?? "").lowercased() == lq }
+        ?? apps.first { fileName($0) == lq }
+        ?? apps.first { ($0.bundleIdentifier ?? "").lowercased().hasSuffix("." + lq) }
         ?? apps.first { ($0.localizedName ?? "").lowercased().contains(lq) }
 }
 
@@ -342,7 +346,7 @@ func openApp(_ q: String) throws -> [String: Any] {
     var url: URL? = ws.urlForApplication(withBundleIdentifier: q)
     if url == nil {
         for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
-                    NSHomeDirectory() + "/Applications"] {
+                    NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"] {
             let candidate = URL(fileURLWithPath: dir).appendingPathComponent(q.hasSuffix(".app") ? q : q + ".app")
             if FileManager.default.fileExists(atPath: candidate.path) { url = candidate; break }
         }

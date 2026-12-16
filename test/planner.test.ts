@@ -95,9 +95,29 @@ describe('streaming line planner', () => {
 
   it('treats a reply with no commands as an answer', async () => {
     const exec = vi.fn(async () => 'ok')
-    const r = await runPlanner('现在几点', { provider: () => streaming(['右上角显示 10:42。']), capture: frame, axTree: async () => null, exec, signal: new AbortController().signal })
+    const prov = streaming(['右上角显示 10:42。', '右上角显示 10:42。'])
+    const r = await runPlanner('现在几点', { provider: () => prov, capture: frame, axTree: async () => null, exec, signal: new AbortController().signal })
     expect(r).toMatchObject({ done: true, summary: '右上角显示 10:42。' })
     expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('runs tool-call markup the model wrote as text', async () => {
+    const exec = vi.fn(async () => 'ok')
+    const dsml = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="click">\n<｜｜DSML｜｜ parameter name="x" string="false">104</｜｜DSML｜｜ parameter>\n<｜｜DSML｜｜ parameter name="y" string="false">318</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>'
+    const prov = streaming([dsml, 'done "好了"'])
+    const r = await runPlanner('点一下', { provider: () => prov, capture: frame, axTree: async () => null, exec, signal: new AbortController().signal })
+    expect(exec).toHaveBeenCalledWith({ verb: 'click', x: 104, y: 318, button: 'left', count: 1 }, expect.anything())
+    expect(r).toMatchObject({ done: true, summary: '好了' })
+  })
+
+  it('asks once for commands when the model only describes what to do', async () => {
+    const exec = vi.fn(async () => 'ok')
+    const seen: TurnInput[] = []
+    const prov = streaming(['Press Cmd+T to open a new tab.', 'press cmd+t\ndone "开好了"'], seen)
+    const r = await runPlanner('开个新标签页', { provider: () => prov, capture: frame, axTree: async () => null, exec, signal: new AbortController().signal })
+    expect(exec).toHaveBeenCalledOnce()
+    expect(JSON.stringify(seen[1].history)).toContain('no command lines')
+    expect(r).toMatchObject({ done: true, summary: '开好了', turns: 2 })
   })
 
   it('passes say lines to the bar and gives up after the turn limit', async () => {

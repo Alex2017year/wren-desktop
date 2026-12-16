@@ -137,6 +137,8 @@ export function parseLine(raw: string, ctx: ParseContext): LineCommand | null {
       const el = element(parts[0])
       if (el === 'bad') return invalid(line, `no element ${parts[0]} in the table`)
       if (el !== null) return { verb: 'press_el', id: el }
+      // "Press Cmd+T to open a new tab." is prose, not a command: only the key and an optional xN.
+      if (parts.length > 2 || (parts[1] !== undefined && repeat(parts[1]) === null)) return null
       return { verb: 'press', combo: parts[0].toLowerCase(), count: repeat(parts[1]) ?? 1 }
     }
     case 'focus': {
@@ -204,4 +206,97 @@ export class LineParser {
     out.push(cmd)
     if (cmd.verb === 'done') this.finished = true
   }
+}
+
+// Some models (DeepSeek) write their native tool-call markup into the text when no tools are
+// attached: <｜｜DSML｜｜ invoke name="click"><｜｜DSML｜｜ parameter name="x">10</…>…</…invoke>.
+// Each complete call becomes one command line; a call still streaming is held back, so the result
+// only ever grows at the end, as LineParser needs.
+const BAR = '[|｜]+'
+const INVOKE_START = new RegExp(`<${BAR}\\s*DSML\\s*${BAR}\\s*invoke\\b`, 'i')
+const INVOKE = new RegExp(`<${BAR}\\s*DSML\\s*${BAR}\\s*invoke\\s+name="([^"]*)"[^>]*>([\\s\\S]*?)<\\/${BAR}\\s*DSML\\s*${BAR}\\s*invoke\\s*>`, 'gi')
+const PARAM = new RegExp(`<${BAR}\\s*DSML\\s*${BAR}\\s*parameter\\s+name="([^"]*)"[^>]*>([\\s\\S]*?)<\\/${BAR}\\s*DSML\\s*${BAR}\\s*parameter\\s*>`, 'gi')
+const MARKUP_LINE = new RegExp(`^\\s*<\\/?${BAR}\\s*DSML`, 'i')
+
+const VERB_ALIASES: Record<string, string> = {
+  left_click: 'click', mouse_click: 'click', tap: 'click', right_click: 'click', middle_click: 'click',
+  double_click: 'double', key: 'press', keypress: 'press', hotkey: 'press', type_text: 'type', input: 'type',
+  open_app: 'open', mac_open_app: 'open', launch: 'open', left_click_drag: 'drag', sleep: 'wait', finish: 'done', answer: 'done'
+}
+
+function callToLine(name: string, p: Record<string, string>): string | null {
+  const raw = (p.action ?? name).trim().toLowerCase()
+  const verb = VERB_ALIASES[raw] ?? raw
+  const coord = (p.coordinate ?? '').match(/-?\d+(?:\.\d+)?/g)
+  const x = p.x ?? coord?.[0]
+  const y = p.y ?? coord?.[1]
+  const el = p.element ?? p.id ?? p.index
+  const q = (s: string | undefined): string | null => (s === undefined ? null : JSON.stringify(s))
+  switch (verb) {
+    case 'click':
+    case 'double': {
+      if (el && /^#?\d+$/.test(el) && verb === 'click') return `click #${el.replace('#', '')}`
+      if (x === undefined || y === undefined) return null
+      const button = raw.startsWith('right') ? ' right' : raw.startsWith('middle') ? ' middle' : p.button && p.button !== 'left' ? ` ${p.button}` : ''
+      return `${verb} ${x} ${y}${button}`
+    }
+    case 'drag': {
+      const to = (p.end_coordinate ?? p.to ?? '').match(/-?\d+(?:\.\d+)?/g)
+      const x2 = p.x2 ?? to?.[0]
+      const y2 = p.y2 ?? to?.[1]
+      return x && y && x2 && y2 ? `drag ${x} ${y} ${x2} ${y2}` : null
+    }
+    case 'scroll': {
+      const dir = p.direction ?? p.scroll_direction ?? 'down'
+      const amount = p.amount ?? p.scroll_amount ?? '3'
+      return `scroll ${x ?? 0} ${y ?? 0} ${dir} ${amount}`
+    }
+    case 'type': {
+      const text = q(p.text ?? p.value ?? p.content)
+      if (!text) return null
+      return el && /^#?\d+$/.test(el) ? `type #${el.replace('#', '')} ${text}` : `type ${text}`
+    }
+    case 'press': {
+      const combo = p.combo ?? p.keys ?? p.key ?? p.text
+      return combo ? `press ${combo.trim()}` : null
+    }
+    case 'focus':
+      return el ? `focus #${el.replace('#', '')}` : null
+    case 'wait': {
+      const ms = p.ms ?? (p.duration || p.seconds ? String(Math.round(Number(p.duration ?? p.seconds) * 1000)) : '500')
+      return `wait ${ms}`
+    }
+    case 'open':
+      return q(p.app ?? p.name ?? p.application) ? `open ${q(p.app ?? p.name ?? p.application)}` : null
+    case 'say':
+    case 'done':
+      return `${verb} ${q(p.text ?? p.message ?? p.summary ?? '') ?? '""'}`
+    default:
+      return null
+  }
+}
+
+export function normalizeToolMarkup(text: string): string {
+  if (!/DSML/i.test(text)) return text
+  // Hold back a call that has started but not closed.
+  let body = text
+  const starts = [...text.matchAll(new RegExp(INVOKE_START.source, 'gi'))]
+  const last = starts.at(-1)
+  if (last && last.index !== undefined) {
+    const tail = text.slice(last.index)
+    INVOKE.lastIndex = 0
+    if (!INVOKE.test(tail)) body = text.slice(0, last.index)
+  }
+  INVOKE.lastIndex = 0
+  const replaced = body.replace(INVOKE, (_m, name: string, inner: string) => {
+    const params: Record<string, string> = {}
+    for (const pm of inner.matchAll(new RegExp(PARAM.source, 'gi'))) params[pm[1]] = pm[2].trim()
+    const line = callToLine(name, params)
+    return line ? `\n${line}\n` : '\n'
+  })
+  // Drop the leftover markup lines (<…calls>, </…calls>) so they never reach the parser as text.
+  return replaced
+    .split('\n')
+    .map((l) => (MARKUP_LINE.test(l) ? '' : l))
+    .join('\n')
 }

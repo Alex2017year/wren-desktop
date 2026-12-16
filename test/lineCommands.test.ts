@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LineParser, parseLine } from '../src/main/voice/lineCommands'
+import { LineParser, normalizeToolMarkup, parseLine } from '../src/main/voice/lineCommands'
 
 const ctx = { width: 1000, height: 600, elements: new Set([3, 12]) }
 
@@ -70,5 +70,36 @@ describe('incremental parsing', () => {
     const p = new LineParser(ctx)
     p.feed('click 10 20\n')
     expect(() => p.feed('click 99 99\n')).toThrow(/diverged/)
+  })
+})
+
+describe('prose is not a command', () => {
+  it('ignores a sentence that starts with a verb', () => {
+    const ctx = { width: 100, height: 100, elements: new Set<number>() }
+    expect(parseLine('Press Cmd+T to open a new tab.', ctx)).toBeNull()
+    expect(parseLine('press cmd+t x2', ctx)).toEqual({ verb: 'press', combo: 'cmd+t', count: 2 })
+  })
+})
+
+describe('tool-call markup in the text', () => {
+  it('turns DeepSeek DSML tool calls into command lines', () => {
+    const dsml = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="click">\n<｜｜DSML｜｜ parameter name="x" string="false">1004</｜｜DSML｜｜ parameter>\n<｜｜DSML｜｜ parameter name="y" string="false">318</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>'
+    const out = normalizeToolMarkup(dsml)
+    const ctx = { width: 2000, height: 1000, elements: new Set<number>() }
+    const p = new LineParser(ctx)
+    expect([...p.feed(out), ...p.finish()]).toEqual([{ verb: 'click', x: 1004, y: 318, button: 'left', count: 1 }])
+  })
+  it('maps computer-tool style calls and keeps plain text untouched', () => {
+    const t = 'ok\n<｜｜DSML｜｜ invoke name="computer"><｜｜DSML｜｜ parameter name="action" string="true">key</｜｜DSML｜｜ parameter><｜｜DSML｜｜ parameter name="text" string="true">cmd+t</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>'
+    expect(normalizeToolMarkup(t)).toContain('press cmd+t')
+    expect(normalizeToolMarkup('click 1 2\n')).toBe('click 1 2\n')
+  })
+  it('stays append-only while a call is still streaming', () => {
+    const full = 'say "好"\n<｜｜DSML｜｜ invoke name="type"><｜｜DSML｜｜ parameter name="text" string="true">天气</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>'
+    const p = new LineParser({ width: 100, height: 100, elements: new Set() })
+    const cmds = []
+    for (let i = 1; i <= full.length; i++) cmds.push(...p.feed(normalizeToolMarkup(full.slice(0, i))))
+    cmds.push(...p.finish())
+    expect(cmds.map((c) => c.verb)).toEqual(['say', 'type'])
   })
 })

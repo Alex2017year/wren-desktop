@@ -6,6 +6,7 @@ import { toScreenPoint } from '../computer/geometry'
 import type { LineCommand } from './lineCommands'
 import type { Frame } from './planner'
 import { mightSend } from './instant'
+import { canonicalApp } from './appNames'
 
 export interface ExecutorDeps {
   helper: { call<T = unknown>(cmd: string, args?: Record<string, unknown>, timeoutMs?: number): Promise<T> }
@@ -93,11 +94,13 @@ export class LineExecutor {
       case 'wait':
         await (this.deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(cmd.ms)
         return 'ok'
-      case 'open':
-        await this.deps.helper.call('open_app', { app: cmd.app })
+      case 'open': {
+        const app = canonicalApp(cmd.app)
+        await this.deps.helper.call('open_app', { app })
         // Keys and text that follow go to the app just opened.
-        await this.deps.helper.call('bg_target', { app: cmd.app }).catch(() => undefined)
+        await this.deps.helper.call('bg_target', { app }).catch(() => undefined)
         return 'ok'
+      }
       case 'say':
       case 'done':
       case 'invalid':
