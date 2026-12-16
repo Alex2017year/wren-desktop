@@ -20,7 +20,7 @@ import type {
 } from '@shared/types'
 import { MessageList } from './components/MessageList'
 import { Composer } from './components/Composer'
-import { RightPanel, type RightPanelHandle } from './components/RightPanel'
+import { RightPanel, type AskPeek, type RightPanelHandle } from './components/RightPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { SearchDialog, Sidebar } from './components/Sidebar'
 import { PluginsPage } from './components/PluginsPage'
@@ -334,6 +334,26 @@ export function App(): React.JSX.Element {
     />
   )
 
+  // The floating box in the full-screen panel: its message goes to the open conversation with
+  // whatever is waiting in the composer (a page, a picked element…); the newest reply shows above it.
+  const lastReply = draft ?? [...(conv?.messages ?? [])].reverse().find((m) => m.role === 'assistant')
+  const peek: AskPeek = {
+    running: isRunning,
+    reply: lastReply
+      ? lastReply.parts
+          .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+          .map((p) => p.text)
+          .join('\n')
+          .trim()
+      : '',
+    pending: attachments.map((a) => a.label)
+  }
+  const askFromPanel = (text: string): void => {
+    const parts: Part[] = [...attachments.map((a): Part => ({ type: 'attachment', attachment: a })), { type: 'text', text }]
+    setAttachments([])
+    void send(parts)
+  }
+
   const startResize = (e: React.MouseEvent): void => {
     e.preventDefault()
     const startX = e.clientX
@@ -354,7 +374,7 @@ export function App(): React.JSX.Element {
   }
 
   return (
-    <div className={`app ${panelExpanded && panelOpen ? 'panel-expanded' : ''}`}>
+    <div className={`app platform-${window.wren.platform} ${panelExpanded && panelOpen ? 'panel-expanded' : ''}`}>
       <Sidebar
         collapsed={sideCollapsed}
         onToggle={toggleSide}
@@ -498,6 +518,9 @@ export function App(): React.JSX.Element {
           onManageIm={() => setDialog('im')}
           conv={conv && !empty ? { id: conv.id, title: conv.title } : null}
           onUseSop={applySop}
+          onAsk={askFromPanel}
+          onStop={() => conv && void window.wren.agent.stop(conv.id)}
+          peek={peek}
           onActiveImTab={(id) => {
             if (id) setActiveImTab(id)
             else setActiveImTab(null)

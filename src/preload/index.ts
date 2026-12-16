@@ -83,7 +83,8 @@ const api = {
     clearHistory: (): Promise<void> => ipcRenderer.invoke('browser:clearHistory'),
     pick: (): Promise<Attachment | null> => ipcRenderer.invoke('browser:pick'),
     cancelPick: (): Promise<void> => ipcRenderer.invoke('browser:cancelPick'),
-    pageAttachment: (): Promise<Attachment> => ipcRenderer.invoke('browser:pageAttachment')
+    pageAttachment: (): Promise<Attachment> => ipcRenderer.invoke('browser:pageAttachment'),
+    openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('browser:openExternal', url)
   },
   files: {
     pick: (): Promise<Attachment[]> => ipcRenderer.invoke('files:pick')
