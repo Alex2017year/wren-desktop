@@ -1,4 +1,4 @@
-import type { AXTree } from './macHelper'
+import type { AXNode, AXTree } from './desktopHelper'
 import { toShotPoint, type ShotGeometry } from './geometry'
 
 const ROLE_NAMES: Record<string, string> = {
@@ -23,9 +23,52 @@ function clean(s: string | undefined, max: number): string {
  * The @(x,y) is the element centre in screenshot pixels (when on the captured display), so the
  * model can either act by ref (mac_ax_action) or click by coordinate.
  */
-export function formatAXTree(tree: AXTree, geometry?: ShotGeometry): string {
+/** Containers that only lay things out. Without a label or state of their own they are left out. */
+const LAYOUT_ROLES = new Set([
+  'AXGroup', 'AXScrollArea', 'AXSplitGroup', 'AXSplitter', 'AXUnknown', 'AXLayoutArea', 'AXLayoutItem', 'AXLayoutRow',
+  'AXMatte', 'AXGrowArea', 'AXScrollBar', 'AXValueIndicator', 'AXRuler', 'AXRulerMarker'
+])
+
+const PASSIVE_ACTIONS = new Set(['AXScrollToVisible', 'AXShowMenu', 'dodefault', 'showcontextmenu'])
+
+function isLayout(n: AXNode): boolean {
+  if (!LAYOUT_ROLES.has(n.role)) return false
+  if (clean(n.title, 1) || clean(n.description, 1) || clean(n.value, 1)) return false
+  if (n.focused || n.selected) return false
+  // Every Chromium node offers "do default" and a context menu; neither makes a container worth showing.
+  return !(n.actions ?? []).some((a) => !PASSIVE_ACTIONS.has(a))
+}
+
+/**
+ * Drops unlabeled layout containers and moves their children up, the way Skydive prunes the
+ * accessibility tree before it reaches the model (about half the nodes of a typical window are
+ * groups and scroll areas with nothing to read or press). Refs stay as the helper gave them.
+ */
+export function pruneAXTree(nodes: AXNode[]): AXNode[] {
+  const out: AXNode[] = []
+  // Stack of [original depth, dropped?] for the current ancestors.
+  const stack: Array<{ depth: number; dropped: boolean }> = []
+  for (const n of nodes) {
+    while (stack.length && stack[stack.length - 1].depth >= n.depth) stack.pop()
+    const droppedAbove = stack.filter((a) => a.dropped).length
+    const drop = isLayout(n)
+    stack.push({ depth: n.depth, dropped: drop })
+    if (drop) continue
+    // A static text that only repeats its parent's label adds nothing.
+    const prev = out[out.length - 1]
+    if (n.role === 'AXStaticText' && prev && prev.depth === n.depth - droppedAbove - 1) {
+      const t = clean(n.value || n.title, 200)
+      if (t && (t === clean(prev.title, 200) || t === clean(prev.description, 200))) continue
+    }
+    out.push({ ...n, depth: n.depth - droppedAbove })
+  }
+  return out
+}
+
+export function formatAXTree(tree: AXTree, geometry?: ShotGeometry, opts: { prune?: boolean } = {}): string {
   const lines: string[] = [`App: ${tree.app.name} (${tree.app.bundleId}, pid ${tree.app.pid})`]
-  for (const n of tree.nodes) {
+  const nodes = opts.prune === false ? tree.nodes : pruneAXTree(tree.nodes)
+  for (const n of nodes) {
     const role = ROLE_NAMES[n.role] ?? n.role.replace(/^AX/, '').toLowerCase()
     const label = clean(n.title, 100) || clean(n.description, 100) || clean(n.help, 60)
     let s = `${'  '.repeat(n.depth)}- ${role}`

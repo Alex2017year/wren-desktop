@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ToolResultContent } from '@shared/types'
-import type { MacHelper } from './macHelper'
+import type { DesktopHelper } from './desktopHelper'
 import type { ScreenCapturer } from './screen'
 import { toScreenPoint, toShotPoint } from './geometry'
 import { sleep } from '../tools/browserTools'
@@ -98,7 +98,7 @@ const MARKED_MEMBERS = new Set<ComputerMember>([
 /** Executes computer member actions on the Mac through the macctl helper and screen capturer. */
 export class ComputerDriver {
   constructor(
-    private helper: MacHelper,
+    private helper: DesktopHelper,
     private capturer: ScreenCapturer,
     private hooks: DriverHooks
   ) {}

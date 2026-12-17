@@ -28,7 +28,10 @@ import type {
 } from '@shared/types'
 import { Store } from './store'
 import { BrowserController } from './browser/controller'
-import { MacHelper, type AXTree, type HelperEvent, type RunningApp } from './computer/macHelper'
+import { MacHelper } from './computer/macHelper'
+import { LinuxHelper } from './computer/linux/linuxHelper'
+import type { AXTree, DesktopHelper, HelperEvent, RunningApp } from './computer/desktopHelper'
+import { STOP_SHORTCUT } from './computer/session'
 import { ScreenCapturer } from './computer/screen'
 import { ComputerRuntime } from './computer/runtime'
 import { AgentRunner } from './agent/runner'
@@ -70,7 +73,11 @@ const plugins = new PluginManager(join(userData, 'plugins.json'))
 const im = new ImHub(join(userData, 'im-extensions.json'))
 const knowledge = new KnowledgeBase(join(userData, 'knowledge.json'))
 const groundedMetrics = new GroundedMetrics(join(userData, 'grounded-metrics.json'))
-const helper = new MacHelper()
+// macOS drives the computer through the Swift helper macctl; Linux (X11) through xdotool and AT-SPI.
+const helper: DesktopHelper =
+  process.platform === 'linux'
+    ? new LinuxHelper({ scale: () => screen.getPrimaryDisplay().scaleFactor })
+    : new MacHelper()
 const capturer = new ScreenCapturer(() => store.getSettings().screenshotMaxEdge)
 let mainWindow: BrowserWindow | null = null
 
@@ -374,12 +381,13 @@ const voice = new VoiceController({
   },
   // Drive mode: stream one command per line and run each as it is written (see voice/planner.ts).
   plan: async (text, o) => {
-    if (!helper.available) throw new Error('没找到 macctl 助手，先运行 npm run helper:build。')
+    if (!helper.available) throw new Error(helper.unavailableReason())
     // The voice bar took focus; put the app the user was in back in front, and aim keys at it.
     if (o.target) await helper.call('open_app', { app: o.target }).catch(() => undefined)
     await helper.call('bg_target', { app: o.target ?? '' }).catch(() => undefined)
     const executor = new LineExecutor({
       helper,
+      target: o.target,
       confirm: (title, detail) => voiceConfirm(title, detail),
       markAct: (at, label) => companion.act(at, label)
     })
@@ -391,11 +399,18 @@ const voice = new VoiceController({
       else if (executor.movedPointer) o.stop('takeover')
     }
     helper.on('input', onInput)
+    // Linux has no listen-only key hook, so Esc twice cannot be seen; the stop shortcut works instead.
+    const stopKey = process.platform !== 'darwin' && !globalShortcut.isRegistered(STOP_SHORTCUT)
+    if (stopKey) globalShortcut.register(STOP_SHORTCUT, () => o.stop('kill'))
     try {
       return await runPlanner(text, {
         provider: () => makeProvider({ voice: true } as Conversation),
         capture: () => capturer.screenshot(),
-        axTree: () => helper.call<AXTree>('ax_tree', { app: o.target ?? '', maxDepth: 18, maxNodes: 400, windowOnly: true }, 8000),
+        // The element table follows the app in front: after `open "X"` it must list X, not the app
+        // the user started in (stale #N numbers otherwise point into the wrong app).
+        axTree: () => helper.call<AXTree>('ax_tree', { app: executor.currentApp ?? '', maxDepth: 18, maxNodes: 400, windowOnly: true }, 8000),
+        frameKey: () => frontKey(),
+        platform: process.platform,
         exec: (cmd, ctx) => executor.run(cmd, ctx),
         say: o.say,
         onTurn: o.onTurn,
@@ -405,6 +420,7 @@ const voice = new VoiceController({
       })
     } finally {
       helper.off('input', onInput)
+      if (stopKey) globalShortcut.unregister(STOP_SHORTCUT)
       companion.clear()
     }
   }
@@ -415,6 +431,21 @@ async function voiceConfirm(title: string, detail: string): Promise<boolean> {
   const opts = { type: 'question' as const, buttons: ['按下', '不按'], defaultId: 1, cancelId: 1, title, message: title, detail, noLink: true }
   const r = voiceBar && !voiceBar.isDestroyed() ? await dialog.showMessageBox(voiceBar, opts) : await dialog.showMessageBox(opts)
   return r.response === 0
+}
+
+/**
+ * Identity of the window in front, for the voice planner's frame fence. Linux reports the window;
+ * macctl reports the frontmost app (older helpers without `front` fall back to the app list).
+ */
+async function frontKey(): Promise<string | null> {
+  try {
+    const f = await helper.call<{ id?: string; pid: number; app?: string; bundleId?: string }>('front', {}, 2000)
+    return `${f.bundleId ?? f.app ?? ''}#${f.pid}#${f.id ?? ''}`
+  } catch {
+    const apps = await helper.call<RunningApp[]>('apps', {}, 2000).catch(() => [])
+    const a = apps.find((x) => x.active)
+    return a ? `${a.bundleId}#${a.pid}#` : null
+  }
 }
 
 /** The app in front right now, unless it is Wren itself. */
@@ -523,7 +554,8 @@ function createMainWindow(): void {
 async function permissionStatus(): Promise<PermissionStatus> {
   const status: PermissionStatus = {
     platform: process.platform,
-    helperFound: MacHelper.locate() !== null,
+    helperFound: process.platform === 'darwin' ? MacHelper.locate() !== null : helper.available,
+    ...(process.platform === 'darwin' ? {} : { problem: helper.unavailableReason() || undefined }),
     accessibility: null,
     screenRecording: null
   }

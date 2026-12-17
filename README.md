@@ -12,7 +12,7 @@
 
 ![插件页：MCP 插件，常用插件一键添加](docs/screenshot-plugins.png)
 
-技术栈：Electron + React + TypeScript（主程序和界面），外加一个很小的 Swift 命令行助手 `macctl`（鼠标、键盘、Accessibility）。
+技术栈：Electron + React + TypeScript（主程序和界面），外加一个很小的 Swift 命令行助手 `macctl`（鼠标、键盘、Accessibility）；Linux 上换成 xdotool 和 AT-SPI。
 
 ## 功能
 
@@ -62,6 +62,8 @@
   - 原生应用优先走 Accessibility：`mac_ax_tree` 读出当前应用窗口的控件树（每个控件有 ref 和截图坐标），`mac_ax_action` 按 ref 点按钮、填文本框、聚焦等；`mac_open_app`、`mac_list_apps`。
   - **安全与收回控制**：开始操作前弹窗问你（设置里可改成每一步都问）；操作期间主窗口最小化，右下角有状态条和“停止”按钮；**动一下鼠标**、点“停止”或按 **⌘⇧⎋** 都会立刻停下。
   - 模型在付款、发消息、删除等之前会调用 `ask_user_confirmation` 弹窗请你确认；页面和截图里的文字被当作数据，不当作指令。
+  - **少绕路**（照 OpenAI Codex 的 Skydive 的做法改的，见下面“架构”）：一批动作做完自动附上当时的屏幕，模型不用再专门要一次截图；请求里只带最近几张截图；控件树去掉没名字的布局容器；飞书、Slack、VS Code、Chrome 这类 Electron / Chromium 应用会被打开辅助功能，不再是一个空窗口。
+  - **Linux（X11）也能用**：同一套工具和语音操控，底层换成 xdotool + AT-SPI，见下面“在 Linux 上运行”。
 - **语音操控**（思路借鉴自 [Freefall](https://github.com/walidboulanouar/freefall)，MIT）：
   - 在任何应用里按全局快捷键（默认 **⌥Space**，设置里可改）弹出屏幕下方的语音条，说一句话，停顿一下自动结束录音；不方便说话时直接打字也行。Esc 关掉并停止。
   - **即时指令不过模型**：“往下滚 / 往下翻两页 / 再来一次 / 双击 / 右键 / 按 cmd+t / 打开 Safari / 输入“明天见” / 撤销 / 刷新”等中英文短句由本地规则直接执行，几乎没有延迟；浏览器专用的快捷键只在前台是浏览器时生效；**按回车这类可能把内容发出去的键会先弹窗问你**。
@@ -120,6 +122,21 @@ macOS 把权限算在“负责的应用”头上：
 
 Wren 的设置页里能看到两个权限的状态，并有“去设置”按钮。授权后需要**完全退出再重开**（开发模式下是重开终端里的 `npm run dev`）。
 
+## 在 Linux 上运行
+
+电脑控制和语音操控在 Linux 的 **X11 会话**里可用（Wayland 还不行，登录时选 “Ubuntu on Xorg” 之类）。先装几个系统工具：
+
+```bash
+sudo apt install xdotool x11-utils python3-gi gir1.2-atspi-2.0
+npm install
+npm run dev
+```
+
+- 鼠标键盘用 `xdotool`，窗口和应用列表用 `xprop` 和 `.desktop` 文件，控件树用 AT-SPI（一个常驻的 Python 小脚本，`WREN_PYTHON` 可指定解释器），截图用 Electron 的 `desktopCapturer`（不行时退回 ImageMagick 的 `import`）。
+- 模型照 Mac 的习惯写 `cmd+c` 也没关系，会换成 `ctrl+c`；“打开 Safari / TextEdit / 终端”会对应到本机的浏览器、文本编辑器、终端。
+- 没有后台输入：点击和输入都用真实鼠标键盘，所以语音操控动手时你动鼠标就算接管。连按两次 Esc 在 Linux 上听不到，改用 **Ctrl+Shift+Esc** 停止。
+- Wren 自己启动的 Chromium / Electron 应用会带上 `--force-renderer-accessibility`，这样控件树里能看到网页里的按钮和输入框；你自己事先打开的这类应用，Wren 只能看到窗口，退回看截图点坐标。
+
 ## 其他命令
 
 ```bash
@@ -127,6 +144,8 @@ npm run typecheck   # TypeScript 类型检查
 npm test            # 单元测试（vitest）
 npm run build       # 构建到 out/
 ```
+
+Linux 上还有两个在真 Electron 里跑的脚本（需要 X11 桌面，无头环境可以用 Xvfb + 一个窗口管理器）：`test/smoke/linux-computer-smoke.ts` 用 gedit 走一遍打开应用、读控件树、输入中文和换行、快捷键、点击、滚动、拖动、接管；`test/smoke/linux-measure.ts` 用脚本化的假模型对比优化前后的模型调用次数和请求大小。
 
 ## 架构
 
@@ -136,7 +155,8 @@ src/
     index.ts                 窗口、HUD、IPC、权限
     store.ts                 设置和对话（userData 下的 JSON；Key 加密）
     agent/
-      runner.ts              Agent 循环：调模型 → 按顺序执行工具 → 回填结果，直到模型结束
+      runner.ts              Agent 循环：调模型 → 按顺序执行工具 → 回填结果，直到模型结束；动作后自动附截图
+      history.ts             请求里只留最近几张截图
       systemPrompt.ts
       models.ts              哪些 Claude 模型支持 computer toolset / fallbacks / adaptive thinking；哪些 DeepSeek 模型能看图
       providers/
@@ -184,12 +204,14 @@ src/
       importConfig.ts        从 Claude Desktop / JSON 导入
     computer/
       driver.ts              17 个 computer 动作 → macctl 命令
-      screen.ts              screencapture 截屏、缩放、放大
+      screen.ts              截屏（Mac: screencapture；Linux: desktopCapturer）、缩放、放大
       geometry.ts            截图像素 ↔ 屏幕坐标（Retina、视觉 token 上限）
       session.ts             一次“控制电脑”的会话：确认弹窗、HUD、停止快捷键、检测你动鼠标
       runtime.ts             把以上组合起来给 runner 用
+      desktopHelper.ts       两个平台助手共用的接口（命令和 macctl 一样）
       macHelper.ts           和 macctl 的 JSON-lines 通信
-      axFormat.ts            Accessibility 树 → 给模型看的文本
+      linux/                 Linux 助手：xdotool 鼠标键盘、xprop 窗口、.desktop 应用、AT-SPI 控件树
+      axFormat.ts            Accessibility 树 → 给模型看的文本（去掉布局容器）
       companion.ts           全屏透明、点不到的标记层：要点的位置、指引模式指的地方
     voice/
       controller.ts          语音条的流程：识别 → 即时指令或交给 Agent（执行 / 指引）
@@ -209,6 +231,13 @@ test/                        单元测试 + Electron 浏览器冒烟测试
 - **工具都走 zod 校验**。流式工具参数（`eager_input_streaming`）可能被截断，执行前一律校验，不合法就回一个错误结果让模型重发。
 - **computer 动作按批次执行**：同一轮里一个动作失败，后面的动作不执行并说明原因。
 - **History 只追加不修改**，Claude 的回复原样回放，满足 thinking 块的校验。
+- **照 Skydive 的做法减少绕路**。[这篇文章](https://gaocegege.com/Blog/genai/codex-skydive) 拆解了 OpenAI Codex 里的电脑控制（Skydive），Wren 对照着改了几处：
+  - 动作后自动附截图：一批动作的最后一个结果里带上当时的屏幕（先等 300ms 让界面画完），模型不必再花一轮专门截图。按 Linux 上的实测（脚本化模型做 10 步编辑任务），模型调用从 21 次降到 11 次。
+  - 只带最近的截图：Skydive 只看实时画面、旧帧按需再取；Wren 每次请求只带最近 3 张截图，更早的换成一句说明，按 3 张一批删，提示词缓存不会每轮都失效。存下来的对话不改。10 步任务最后一次请求从 308KB 降到 158KB；语音操控每轮只带最近 2 张截图和 2 张控件表，旧的 `#N` 编号也不会再误导模型。
+  - 控件树剪枝：去掉没有名字、没有状态、不能操作的布局容器（group、scroll area、split group 等），子节点往上提。gedit 窗口 31 行变 14 行，一个 Electron 页面 21 行变 12 行。
+  - 画面栅栏：Skydive 给每帧编号，动作对不上当前帧就拒绝。Wren 的语音操控在截图时记下前台窗口；一轮里已经动过之后，再执行按坐标或 `#N` 的命令前先看前台窗口有没有变，变了就不执行这一行和后面的，让模型看新截图重来。控件表也跟着刚打开的应用走（以前一直读语音条弹出前那个应用）。
+  - 打开辅助功能：Electron 应用平时不给辅助功能建树，Skydive 会先打开它。macctl 读控件树前设置 `AXManualAccessibility`（Electron），已知的 Chromium 浏览器再设 `AXEnhancedUserInterface`；Linux 上启动这类应用时加 `--force-renderer-accessibility`。
+- **Linux 后端参考了 opensky**：[opensky](https://github.com/saadkamal/opensky)（MIT 许可，Copyright (c) 2026 Saad Kamal and Opensky contributors）是 Skydive 的开源替代品，它在 Linux 上用 xdotool 和 AT-SPI。Wren 借了这个思路，代码是按 macctl 的命令格式重新写的，没有复制它的代码。
 - **语音操控借鉴 Freefall**：即时指令、执行 / 指引两种模式、动手前在屏幕上标出位置、“声音不出这台电脑”的本机识别，这些想法来自 Freefall（MIT 许可，Copyright (c) 2026 Freefall contributors）。Freefall 是 Python + Swift + Rust，Wren 里是用 TypeScript 按同样思路重写的，没有复制它的代码。
 
 ## 选型：为什么从零写
@@ -233,7 +262,9 @@ test/                        单元测试 + Electron 浏览器冒烟测试
 - IM 网站的页面结构会变。内置规则是按各网站当前网页版写的，没能登录真实账号验证；读不到时可以在“IM 扩展”里改选择器，或者取消勾选“用 CSS 选择器指定怎么读”改用通用规则。
 - IM 只读当前打开的那个聊天，不会去翻别的聊天或历史记录。
 - 有据回复的知识源暂时只支持本机文件夹，PDF 还读不了；检索是关键词式的（BM25），换个说法的同义问题可能找不到。规则检查靠关键词和数字比对，能拦住“没依据的数字和承诺”，但不懂语义，所以模型没标出的冲突只在两个文件对同一件事给出不同数字时才能发现。“发出的那条”是按插入后这个会话里你发的下一条消息来认的。
-- Swift 助手是在 Linux 上写的，没能在 Mac 上编译过，第一次 `npm run helper:build` 可能需要小修。
+- Swift 助手是在 Linux 上写的，没能在 Mac 上编译过，第一次 `npm run helper:build` 可能需要小修。其中打开 Electron / Chromium 辅助功能和 `front` 命令也还没在 Mac 上跑过。
+- 画面栅栏看的是“前台窗口有没有换”（Mac 上是前台应用），同一个窗口里换页面它看不出来；Skydive 用视频帧编号，更细。
+- Linux 只支持 X11；没有后台输入；Ctrl+Shift+Esc 代替连按两次 Esc；你自己事先打开的 Electron 应用读不到网页里的控件。
 - HUD 用了 `setContentProtection` 并在截图时隐藏；新版 macOS 上前者对 `screencapture` 是否生效不确定，后者保证截图里没有它。
 - Anthropic 有官方 `browser_toolset_20260801`，以后可以替换现在的自定义浏览器工具。
 - 没有做对话内搜索、导出、多窗口。

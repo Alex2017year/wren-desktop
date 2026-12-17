@@ -1,11 +1,11 @@
 import { z } from 'zod'
-import type { MacHelper, AXTree, RunningApp } from '../computer/macHelper'
+import type { DesktopHelper, AXTree, RunningApp } from '../computer/desktopHelper'
 import type { ScreenCapturer } from '../computer/screen'
 import { formatAXTree } from '../computer/axFormat'
 import { defineTool, text, ToolDeclined, type ToolSpec } from './types'
 
 /** Accessibility-based tools: read and drive native apps by element ref instead of by pixel. */
-export function macTools(helper: MacHelper, capturer: ScreenCapturer): ToolSpec[] {
+export function macTools(helper: DesktopHelper, capturer: ScreenCapturer): ToolSpec[] {
   return [
     defineTool({
       name: 'mac_list_apps',

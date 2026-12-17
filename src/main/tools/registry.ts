@@ -1,6 +1,6 @@
 import type { Conversation } from '@shared/types'
 import type { BrowserController } from '../browser/controller'
-import type { MacHelper } from '../computer/macHelper'
+import type { DesktopHelper } from '../computer/desktopHelper'
 import type { ScreenCapturer } from '../computer/screen'
 import type { Companion } from '../computer/companion'
 import { guideTools } from './guideTools'
@@ -13,7 +13,7 @@ import type { ToolSpec } from './types'
 
 export interface ToolDeps {
   browser: BrowserController
-  helper: MacHelper
+  helper: DesktopHelper
   capturer: ScreenCapturer
   plugins?: PluginManager
   im?: ImHub

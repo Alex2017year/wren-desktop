@@ -4,6 +4,9 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { EventEmitter } from 'node:events'
+import type { DesktopHelper, HelperEvent } from './desktopHelper'
+
+export type { AXNode, AXTree, HelperEvent, RunningApp } from './desktopHelper'
 
 /**
  * Client for `macctl`, the small Swift helper (native/macctl) that does what Node cannot:
@@ -13,10 +16,9 @@ import { EventEmitter } from 'node:events'
  * macOS grants Accessibility and Screen Recording to the *responsible* app: Wren.app when
  * packaged, or the terminal/IDE you ran `npm run dev` from during development.
  */
-/** Unrequested lines from macctl after `watch_input`: the user touched the mouse or keyboard, or pressed Esc twice. */
-export type HelperEvent = { event: 'user_input'; kind: 'move' | 'click' | 'key' | 'scroll'; x?: number; y?: number } | { event: 'kill' }
-
-export class MacHelper extends EventEmitter<{ input: [HelperEvent] }> {
+// Unrequested lines from macctl after `watch_input` (HelperEvent): the user touched the mouse or
+// keyboard, or pressed Esc twice.
+export class MacHelper extends EventEmitter<{ input: [HelperEvent] }> implements DesktopHelper {
   private proc: ChildProcessWithoutNullStreams | null = null
   private nextId = 1
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
@@ -33,6 +35,11 @@ export class MacHelper extends EventEmitter<{ input: [HelperEvent] }> {
 
   get available(): boolean {
     return process.platform === 'darwin' && MacHelper.locate() !== null
+  }
+
+  unavailableReason(): string {
+    if (process.platform !== 'darwin') return '这台电脑不是 macOS。'
+    return '没找到 macctl 助手，先运行 npm run helper:build。'
   }
 
   private start(): ChildProcessWithoutNullStreams {
@@ -99,35 +106,4 @@ export class MacHelper extends EventEmitter<{ input: [HelperEvent] }> {
     this.proc?.kill()
     this.proc = null
   }
-}
-
-export interface AXNode {
-  ref: string
-  depth: number
-  role: string
-  subrole?: string
-  title?: string
-  value?: string
-  description?: string
-  help?: string
-  identifier?: string
-  enabled?: boolean
-  focused?: boolean
-  selected?: boolean
-  frame?: { x: number; y: number; width: number; height: number }
-  actions?: string[]
-}
-
-export interface AXTree {
-  app: { name: string; pid: number; bundleId: string }
-  nodes: AXNode[]
-  truncated: boolean
-}
-
-export interface RunningApp {
-  name: string
-  pid: number
-  bundleId: string
-  active: boolean
-  hidden: boolean
 }

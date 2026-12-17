@@ -24,8 +24,12 @@ type Method = { method?: string }
 export class LineExecutor {
   /** True once an action used the real pointer: from then on, the user's input means a takeover. */
   movedPointer = false
+  /** The app the lines are aimed at: the one the user was in, then the last one opened. */
+  currentApp: string | null
 
-  constructor(private deps: ExecutorDeps) {}
+  constructor(private deps: ExecutorDeps & { target?: string | null }) {
+    this.currentApp = deps.target ?? null
+  }
 
   private get background(): boolean {
     return (this.deps.mode ?? 'background') === 'background'
@@ -97,6 +101,7 @@ export class LineExecutor {
       case 'open': {
         const app = canonicalApp(cmd.app)
         await this.deps.helper.call('open_app', { app })
+        this.currentApp = app
         // Keys and text that follow go to the app just opened.
         await this.deps.helper.call('bg_target', { app }).catch(() => undefined)
         return 'ok'

@@ -21,6 +21,13 @@ export function systemPrompt(opts: SystemPromptOptions): string {
   const mode = opts.mode ?? 'work'
   const browser = opts.browser ?? true
   const im = opts.im ?? true
+  const mac = opts.platform === 'darwin'
+  const machine = mac ? 'the Mac' : 'the computer'
+  const shortcuts = mac
+    ? 'On macOS, shortcuts use cmd (e.g. cmd+c, cmd+space).'
+    : opts.platform === 'linux'
+      ? 'On Linux, shortcuts use ctrl (e.g. ctrl+c, ctrl+l); open apps with mac_open_app, which works here too.'
+      : ''
   const lines = [
     'You are Wren, an assistant in a desktop app. Reply in the language the user writes in.',
     `Today is ${now.toDateString()}. The user's computer runs ${opts.platform === 'darwin' ? 'macOS' : opts.platform}.`
@@ -98,7 +105,7 @@ export function systemPrompt(opts: SystemPromptOptions): string {
   if (opts.computerUse && opts.guide) {
     lines.push(
       '',
-      'Guide mode is on: you can see the Mac but must not act on it. Take a screenshot (and mac_ax_tree if it',
+      `Guide mode is on: you can see ${machine} but must not act on it.` + ' Take a screenshot (and mac_ax_tree if it',
       'helps), then show the user where to go with screen_point: one call per step, coordinates in the pixel',
       'space of the latest screenshot, label in the user\'s language (e.g. "1. 点这里打开设置"). Then explain the',
       'steps briefly. Clicking, typing, scrolling and pressing keys are refused in this mode.'
@@ -106,14 +113,14 @@ export function systemPrompt(opts: SystemPromptOptions): string {
   } else if (opts.computerUse) {
     lines.push(
       '',
-      'Computer use is on: you can see and control the Mac. For native apps prefer mac_ax_tree and',
+      `Computer use is on: you can see and control ${machine}. For native apps prefer mac_ax_tree and`,
       'mac_ax_action (exact, by ref). Use screenshots, clicks and typing when the Accessibility tree does',
-      'not expose what you need. Take a screenshot after actions to check the result. Coordinates are in',
-      'the pixel space of the latest screenshot. On macOS, shortcuts use cmd (e.g. cmd+c, cmd+space).',
+      'not expose what you need. After a batch of actions you get the screen as it is now; check it before going on. Batch steps that do not need a look in between (e.g. click a field, type, press enter). Coordinates are in',
+      `the pixel space of the latest screenshot. ${shortcuts}`.trimEnd(),
       'If the user moves the mouse or presses Stop, they have taken back control: stop and wait for them.'
     )
   } else {
-    lines.push('', 'Computer use is off: you cannot control the Mac outside the browser pane in this conversation.')
+    lines.push('', `Computer use is off: you cannot control ${machine} outside the browser pane in this conversation.`)
   }
   return lines.join('\n')
 }
