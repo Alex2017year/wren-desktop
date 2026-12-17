@@ -2,7 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { Settings, ToolResultContent } from '@shared/types'
 import { ToolDeclined } from '../tools/types'
 import { ComputerDriver, type ComputerMember } from './driver'
-import type { MacHelper } from './macHelper'
+import type { DesktopHelper } from './desktopHelper'
 import type { ScreenCapturer } from './screen'
 import { ComputerSession } from './session'
 import { takeoverDistance, voiceApprovalStillValid, VOICE_APPROVAL_MS } from './voicePolicy'
@@ -27,7 +27,7 @@ export interface ComputerPort {
 }
 
 export interface RuntimeDeps {
-  helper: MacHelper
+  helper: DesktopHelper
   capturer: ScreenCapturer
   settings: () => Settings
   mainWindow: () => BrowserWindow | null
@@ -67,8 +67,7 @@ export class ComputerRuntime implements ComputerPort {
   }
 
   async ensure(activity: string, opts: { readOnly?: boolean; voice?: boolean } = {}): Promise<void> {
-    if (process.platform !== 'darwin') throw new Error('Computer use needs macOS.')
-    if (!this.deps.helper.available) throw new Error('The macctl helper is missing. Build it with `npm run helper:build`.')
+    if (!this.deps.helper.available) throw new Error(this.deps.helper.unavailableReason())
     const s = this.deps.settings()
     if (!this.session) {
       this.session = new ComputerSession({

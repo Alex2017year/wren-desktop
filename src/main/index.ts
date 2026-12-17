@@ -28,7 +28,10 @@ import type {
 } from '@shared/types'
 import { Store } from './store'
 import { BrowserController } from './browser/controller'
-import { MacHelper, type AXTree, type HelperEvent, type RunningApp } from './computer/macHelper'
+import { MacHelper } from './computer/macHelper'
+import { LinuxHelper } from './computer/linux/linuxHelper'
+import type { AXTree, DesktopHelper, HelperEvent, RunningApp } from './computer/desktopHelper'
+import { STOP_SHORTCUT } from './computer/session'
 import { ScreenCapturer } from './computer/screen'
 import { ComputerRuntime } from './computer/runtime'
 import { AgentRunner } from './agent/runner'
@@ -70,7 +73,11 @@ const plugins = new PluginManager(join(userData, 'plugins.json'))
 const im = new ImHub(join(userData, 'im-extensions.json'))
 const knowledge = new KnowledgeBase(join(userData, 'knowledge.json'))
 const groundedMetrics = new GroundedMetrics(join(userData, 'grounded-metrics.json'))
-const helper = new MacHelper()
+// macOS drives the computer through the Swift helper macctl; Linux (X11) through xdotool and AT-SPI.
+const helper: DesktopHelper =
+  process.platform === 'linux'
+    ? new LinuxHelper({ scale: () => screen.getPrimaryDisplay().scaleFactor })
+    : new MacHelper()
 const capturer = new ScreenCapturer(() => store.getSettings().screenshotMaxEdge)
 let mainWindow: BrowserWindow | null = null
 
@@ -374,7 +381,7 @@ const voice = new VoiceController({
   },
   // Drive mode: stream one command per line and run each as it is written (see voice/planner.ts).
   plan: async (text, o) => {
-    if (!helper.available) throw new Error('没找到 macctl 助手，先运行 npm run helper:build。')
+    if (!helper.available) throw new Error(helper.unavailableReason())
     // The voice bar took focus; put the app the user was in back in front, and aim keys at it.
     if (o.target) await helper.call('open_app', { app: o.target }).catch(() => undefined)
     await helper.call('bg_target', { app: o.target ?? '' }).catch(() => undefined)
@@ -391,6 +398,9 @@ const voice = new VoiceController({
       else if (executor.movedPointer) o.stop('takeover')
     }
     helper.on('input', onInput)
+    // Linux has no listen-only key hook, so Esc twice cannot be seen; the stop shortcut works instead.
+    const stopKey = process.platform !== 'darwin' && !globalShortcut.isRegistered(STOP_SHORTCUT)
+    if (stopKey) globalShortcut.register(STOP_SHORTCUT, () => o.stop('kill'))
     try {
       return await runPlanner(text, {
         provider: () => makeProvider({ voice: true } as Conversation),
@@ -405,6 +415,7 @@ const voice = new VoiceController({
       })
     } finally {
       helper.off('input', onInput)
+      if (stopKey) globalShortcut.unregister(STOP_SHORTCUT)
       companion.clear()
     }
   }
@@ -523,7 +534,8 @@ function createMainWindow(): void {
 async function permissionStatus(): Promise<PermissionStatus> {
   const status: PermissionStatus = {
     platform: process.platform,
-    helperFound: MacHelper.locate() !== null,
+    helperFound: process.platform === 'darwin' ? MacHelper.locate() !== null : helper.available,
+    ...(process.platform === 'darwin' ? {} : { problem: helper.unavailableReason() || undefined }),
     accessibility: null,
     screenRecording: null
   }

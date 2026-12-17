@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, globalShortcut, screen } from 'electron'
 import type { HudState } from '@shared/types'
 import { takeoverDistance } from './voicePolicy'
+import { osLabel, stopShortcutLabel } from './desktopHelper'
 
 export const STOP_SHORTCUT = 'CommandOrControl+Shift+Escape'
 
@@ -44,10 +45,10 @@ export class ComputerSession {
       buttons: ['允许', '不允许'],
       defaultId: 0,
       cancelId: 1,
-      title: 'Wren 想控制你的 Mac',
-      message: 'Wren 想用鼠标和键盘操作你的 Mac',
+      title: `Wren 想控制你的 ${osLabel()}`,
+      message: `Wren 想用鼠标和键盘操作你的 ${osLabel()}`,
       detail:
-        `${summary}\n\n操作期间右下角会显示状态条。移动鼠标、点“停止”或按 ⌘⇧⎋ 即可随时收回控制。`
+        `${summary}\n\n操作期间右下角会显示状态条。移动鼠标、点“停止”或按 ${stopShortcutLabel()} 即可随时收回控制。`
     }
     const r = win && !win.isMinimized() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
     return r.response === 0

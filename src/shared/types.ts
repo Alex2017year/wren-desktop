@@ -200,6 +200,8 @@ export interface PermissionStatus {
   helperFound: boolean
   accessibility: boolean | null
   screenRecording: boolean | null
+  /** Linux: why computer use cannot run here (missing tool, Wayland session). */
+  problem?: string
 }
 
 export interface HudState {
