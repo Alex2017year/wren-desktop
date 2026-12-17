@@ -54,11 +54,11 @@ export function appEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /** Full path of a command, following symlinks (google-chrome → /opt/google/chrome/...). */
-function resolveBin(bin: string, env: NodeJS.ProcessEnv): string | null {
+function resolveBin(bin: string, env: NodeJS.ProcessEnv, exists: (p: string) => boolean = existsSync): string | null {
   const dirs = isAbsolute(bin) ? [''] : (env.PATH ?? '').split(delimiter).filter(Boolean)
   for (const d of dirs) {
     const p = d ? join(d, bin) : bin
-    if (existsSync(p)) {
+    if (exists(p)) {
       try {
         return realpathSync(p)
       } catch {
@@ -76,7 +76,7 @@ function resolveBin(bin: string, env: NodeJS.ProcessEnv): string | null {
  * runtime (org.a11y.Status) is not enough, as tested with Electron 45 on X11.
  */
 export function isChromiumApp(bin: string, env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = existsSync): boolean {
-  const real = resolveBin(bin, env)
+  const real = resolveBin(bin, env, exists)
   if (!real) return false
   const dir = dirname(real)
   return ['resources.pak', 'chrome_100_percent.pak', 'v8_context_snapshot.bin'].some((f) => exists(join(dir, f)))
@@ -417,8 +417,19 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
 
   private async axTree(args: Record<string, unknown>, timeoutMs: number): Promise<AXTree> {
     let pid = 0
-    if (!args.app) pid = (await this.activeWindow())?.props.pid ?? 0
-    const tree = await this.atspiCall<AXTree>('ax_tree', { ...args, pid }, timeoutMs)
+    let app = typeof args.app === 'string' ? args.app : ''
+    if (!app) pid = (await this.activeWindow())?.props.pid ?? 0
+    else {
+      // AT-SPI names often differ from what the user says ("Lark" runs as "electron"): find the
+      // app's window the way open_app does and read the tree by process id.
+      const entry = findEntry(await this.desktopEntries(), app)
+      const win = await this.findWindow(app, entry).catch(() => null)
+      if (win?.props.pid) {
+        pid = win.props.pid
+        app = ''
+      }
+    }
+    const tree = await this.atspiCall<AXTree>('ax_tree', { ...args, app, pid }, timeoutMs)
     // AT-SPI reports pixels; the rest of Wren works in points.
     const s = this.scale() || 1
     if (s !== 1) {
