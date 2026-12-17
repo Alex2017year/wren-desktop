@@ -72,11 +72,11 @@ def text_value(obj, role):
     if role == 'AXSecureTextField':
         return None
     if role in TEXT:
-        n = safe(obj.get_character_count, 0) or 0
+        n = safe(lambda: Atspi.Text.get_character_count(obj), 0) or 0
         if n > 0:
-            return safe(lambda: obj.get_text(0, min(n, 400)))
+            return safe(lambda: Atspi.Text.get_text(obj, 0, min(n, 400)))
     if role in NUMERIC:
-        v = safe(obj.get_current_value)
+        v = safe(lambda: Atspi.Value.get_current_value(obj))
         if v is not None:
             return str(round(v, 3))
     return None
@@ -135,6 +135,9 @@ def ax_tree(args):
     app = find_app(args.get('app', ''), int(args.get('pid') or 0))
     if app is None:
         raise Exception('No accessible app found. The app may not expose AT-SPI (enable accessibility, or for Chromium/Electron apps start them with --force-renderer-accessibility).')
+    # This process lives across calls but runs no event loop, so libatspi's cache goes stale
+    # (text, states, children). Read the app fresh each time.
+    safe(app.clear_cache)
     max_depth = int(args.get('maxDepth', 25))
     max_nodes = int(args.get('maxNodes', 600))
     root = active_window(app) if args.get('windowOnly', True) else app
@@ -223,20 +226,20 @@ def ax_action(args):
         return {'message': 'focused'}
     if action == 'set_value':
         v = '' if value is None else str(value)
-        if safe(lambda: obj.set_text_contents(v), None):
+        if safe(lambda: Atspi.EditableText.set_text_contents(obj, v), None):
             return {'message': 'value set'}
         try:
-            if obj.set_current_value(float(v)):
+            if Atspi.Value.set_current_value(obj, float(v)):
                 return {'message': 'value set'}
         except Exception:
             pass
         raise Exception('This element does not take a value. Focus it and type instead.')
     if action in ('increment', 'decrement'):
-        cur = safe(obj.get_current_value)
+        cur = safe(lambda: Atspi.Value.get_current_value(obj))
         if cur is None:
             raise Exception('This element has no numeric value.')
         step = safe(obj.get_minimum_increment, 0) or 1
-        obj.set_current_value(cur + (step if action == 'increment' else -step))
+        Atspi.Value.set_current_value(obj, cur + (step if action == 'increment' else -step))
         return {'message': action + 'ed'}
     if action == 'show_menu':
         r = do_named(obj, ('showmenu', 'show menu', 'menu', 'expand or contract'))

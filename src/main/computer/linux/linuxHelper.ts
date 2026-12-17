@@ -22,9 +22,15 @@ import { ATSPI_SCRIPT } from './atspiScript'
 
 export type Exec = (file: string, args: string[], opts?: { input?: string; timeoutMs?: number }) => Promise<string>
 
+/** xdotool reads typed text in the current locale; under a C/POSIX locale it rejects any non-ASCII text. */
+export function utf8Env(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const cur = env.LC_ALL || env.LC_CTYPE || env.LANG || ''
+  return /utf-?8/i.test(cur) ? env : { ...env, LC_ALL: 'C.UTF-8' }
+}
+
 const defaultExec: Exec = (file, args, opts = {}) =>
   new Promise((resolve, reject) => {
-    const child = execFile(file, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 8000, maxBuffer: 8 * 1024 * 1024 }, (err, out, errOut) => {
+    const child = execFile(file, args, { encoding: 'utf8', env: utf8Env(process.env), timeout: opts.timeoutMs ?? 8000, maxBuffer: 8 * 1024 * 1024 }, (err, out, errOut) => {
       if (err) {
         const code = (err as NodeJS.ErrnoException).code
         reject(new Error(code === 'ENOENT' ? `没找到 ${file}，先安装它（见 README 的 Linux 一节）。` : `${file} ${args[0] ?? ''} failed: ${String(errOut || err.message).trim()}`))
@@ -35,6 +41,17 @@ const defaultExec: Exec = (file, args, opts = {}) =>
     child.stdin?.on('error', () => {})
     child.stdin?.end(opts.input ?? '')
   })
+
+/**
+ * Environment for apps Wren starts. Chromium sets NO_AT_BRIDGE=1 in its own environment, and a GTK
+ * app that inherits it never joins the accessibility bus, so its ax_tree comes back empty. Drop it
+ * and ask Chromium/Electron apps to build their accessibility tree.
+ */
+export function appEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env, ACCESSIBILITY_ENABLED: '1' }
+  delete out.NO_AT_BRIDGE
+  return out
+}
 
 export function onPath(bin: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.PATH ?? '').split(delimiter).some((d) => d && existsSync(join(d, bin)))
@@ -125,6 +142,19 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
 
   private xdo(args: string[], opts?: { input?: string; timeoutMs?: number }): Promise<string> {
     return this.exec('xdotool', args, opts)
+  }
+
+  /**
+   * Moves the pointer and waits until X reports it there. (`xdotool mousemove --sync` waits for a
+   * motion event and hangs forever when the pointer is already at the target.)
+   */
+  private async moveTo(p: { x: number; y: number }): Promise<void> {
+    await this.xdo(['mousemove', String(p.x), String(p.y)])
+    for (let i = 0; i < 10; i++) {
+      const c = await this.cursorPx()
+      if (Math.abs(c.x - p.x) <= 1 && Math.abs(c.y - p.y) <= 1) return
+      await this.sleep(10)
+    }
   }
 
   private async cursorPx(): Promise<{ x: number; y: number }> {
@@ -272,7 +302,7 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
     if (!argv && /^[\w.+-]+$/.test(query.trim()) && onPath(query.trim(), this.env)) argv = [query.trim()]
     if (!argv) throw new Error(`没找到应用：${query}。用 mac_list_apps 看正在运行的，或换个名字。`)
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(argv![0], argv!.slice(1), { stdio: 'ignore', detached: true, env: this.env })
+      const child = spawn(argv![0], argv!.slice(1), { stdio: 'ignore', detached: true, env: appEnv(this.env) })
       child.once('error', () => reject(new Error(`打不开 ${argv![0]}，装了吗？`)))
       child.once('spawn', () => {
         child.unref()
@@ -397,7 +427,7 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
         return this.toPt(await this.cursorPx())
       case 'move': {
         const p = this.toPx(a as { x: unknown; y: unknown })
-        await this.agentMouse(() => this.xdo(['mousemove', '--sync', String(p.x), String(p.y)]))
+        await this.agentMouse(() => this.moveTo(p))
         return this.toPt(p)
       }
       case 'click': {
@@ -409,7 +439,7 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
         return this.agentMouse(async () => {
           if (hasPoint) {
             const p = this.toPx(a as { x: unknown; y: unknown })
-            await this.xdo(['mousemove', '--sync', String(p.x), String(p.y)])
+            await this.moveTo(p)
           }
           await this.withMods(mods, () => this.xdo(['click', '--repeat', String(count), '--delay', '60', button]))
           return this.toPt(await this.cursorPx())
@@ -421,14 +451,14 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
         const mods = parseModifiers(str('modifiers'))
         await this.agentMouse(() =>
           this.withMods(mods, async () => {
-            await this.xdo(['mousemove', '--sync', String(from.x), String(from.y)])
+            await this.moveTo(from)
             await this.xdo(['mousedown', '1'])
             try {
               // A few intermediate moves so drag-and-drop targets see motion.
               for (let i = 1; i <= 8; i++) {
                 const x = Math.round(from.x + ((to.x - from.x) * i) / 8)
                 const y = Math.round(from.y + ((to.y - from.y) * i) / 8)
-                await this.xdo(['mousemove', '--sync', String(x), String(y)])
+                await this.moveTo({ x, y })
                 await this.sleep(12)
               }
             } finally {
@@ -452,7 +482,7 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
         return this.agentMouse(async () => {
           if (hasPoint) {
             const p = this.toPx(a as { x: unknown; y: unknown })
-            await this.xdo(['mousemove', '--sync', String(p.x), String(p.y)])
+            await this.moveTo(p)
           }
           await this.withMods(mods, () => this.xdo(['click', '--repeat', String(amount), '--delay', '15', button]))
           return this.toPt(await this.cursorPx())
@@ -462,8 +492,13 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
         const text = str('text')
         if (!text) return 'OK'
         await this.focusTarget()
-        // --file - keeps the text off the command line; newlines and tabs become Return and Tab.
-        await this.xdo(['type', '--clearmodifiers', '--delay', '6', '--file', '-'], { input: text, timeoutMs: Math.max(timeoutMs, 10000) })
+        // --file - keeps the text off the command line. xdotool sends "\n" as Linefeed, which GTK
+        // and Chromium ignore, so each line break is pressed as Return.
+        const lines = text.replace(/\r\n?/g, '\n').split('\n')
+        for (let i = 0; i < lines.length; i++) {
+          if (i > 0) await this.xdo(['key', '--clearmodifiers', 'Return'])
+          if (lines[i]) await this.xdo(['type', '--clearmodifiers', '--delay', '6', '--file', '-'], { input: lines[i], timeoutMs: Math.max(timeoutMs, 10000) })
+        }
         return 'OK'
       }
       case 'key': {
