@@ -9,6 +9,14 @@ export const GUIDE_REFUSAL =
   'Guide mode: you must not click, type, scroll or press keys. Show the user where to act with screen_point and tell them what to do.'
 import { toolInputSchema, ToolDeclined, type ToolContext, type ToolSpec } from '../tools/types'
 import { systemPrompt } from './systemPrompt'
+import { pruneOldScreenshots } from './history'
+
+/** Computer actions that look but do not change the screen; no screenshot is added after them. */
+const LOOK_MEMBERS = new Set<string>(['screenshot', 'zoom', 'cursor_position'])
+/** Screenshots kept in each request (older ones become a short note). */
+export const KEEP_SCREENSHOTS = 3
+/** Pause after the last action before the automatic screenshot, so the screen has redrawn. */
+export const SETTLE_MS = 300
 import {
   asComputerCall,
   NOT_EXECUTED_AFTER_FAILURE,
@@ -34,6 +42,14 @@ export interface RunnerDeps {
   system?: (conv: Conversation) => string
   /** How tools ask the user to approve something (default: approve nothing). */
   confirm?: (req: ConfirmRequest) => Promise<ConfirmAnswer>
+  /**
+   * After a batch of computer actions, attach a fresh screenshot to the last result (default on),
+   * so the model sees what its actions did without spending a turn asking for it.
+   */
+  autoScreenshot?: boolean
+  /** Screenshots kept per request (default KEEP_SCREENSHOTS). */
+  keepScreenshots?: number
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
 export interface SendOptions {
@@ -130,7 +146,7 @@ export class AgentRunner {
         const draftId = randomUUID()
         const out = await provider.runTurn({
           system,
-          history: conv.messages,
+          history: pruneOldScreenshots(conv.messages, this.deps.keepScreenshots ?? KEEP_SCREENSHOTS),
           tools: decls,
           computer: computerOn,
           signal: ctrl.signal,
@@ -211,6 +227,8 @@ export class AgentRunner {
     const { computer, emit } = this.deps
     const results: Part[] = []
     let computerFailed = false
+    /** The last computer action that ran, and where its result is. */
+    let lastAct: { member: string; index: number } | null = null
     const ctx: ToolContext = {
       signal,
       conversationId: conv.id,
@@ -256,6 +274,7 @@ export class AgentRunner {
           await ctx.ensureComputerSession(label)
           emit({ conversationId: conv.id, state: { status: 'computer', step, activity: label } })
           result(await computer.run(cc.member as ComputerMember, cc.input, signal))
+          lastAct = { member: cc.member, index: results.length - 1 }
         } catch (e) {
           computerFailed = true
           fail(signal.aborted ? NOT_EXECUTED_INTERRUPTED : errorText(e))
@@ -273,6 +292,7 @@ export class AgentRunner {
         fail(`Invalid input for ${call.name}: ${parsed.error.message}. Send the call again with valid JSON input.`)
         continue
       }
+      lastAct = null
       try {
         const label = tool.describe(parsed.data)
         emit({ conversationId: conv.id, state: { status: 'running', step, activity: label } })
@@ -281,6 +301,35 @@ export class AgentRunner {
         fail(signal.aborted ? NOT_EXECUTED_INTERRUPTED : errorText(e))
       }
     }
+    if (lastAct && !computerFailed && !signal.aborted && !LOOK_MEMBERS.has(lastAct.member) && this.deps.autoScreenshot !== false) {
+      await this.attachScreenshot(results[lastAct.index], signal)
+    }
     return results
   }
+
+  /** Adds the screen as it is now to a computer action's result. Best effort: on failure the result stays as it was. */
+  private async attachScreenshot(part: Part, signal: AbortSignal): Promise<void> {
+    if (part.type !== 'tool_result') return
+    try {
+      const sleep = this.deps.sleep ?? defaultSleep
+      await sleep(SETTLE_MS, signal)
+      if (signal.aborted) return
+      const shot = await this.deps.computer.run('screenshot', {}, signal)
+      const images = shot.filter((c) => c.type === 'image')
+      if (!images.length) return
+      part.content = [
+        ...part.content.filter((c) => !(c.type === 'text' && c.text === 'OK')),
+        { type: 'text', text: 'Done. The screen now (no need to take another screenshot unless you need to wait for something):' },
+        ...images
+      ]
+    } catch {
+      /* keep the plain result */
+    }
+  }
 }
+
+const defaultSleep = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    const t = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+  })

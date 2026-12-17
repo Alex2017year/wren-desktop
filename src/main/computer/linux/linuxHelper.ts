@@ -1,8 +1,8 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, promises as fs } from 'node:fs'
+import { existsSync, realpathSync, promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { AXTree, DesktopHelper, HelperEvent, RunningApp } from '../desktopHelper'
 import { parseChord, parseModifiers, xdotoolChord } from './keys'
@@ -51,6 +51,35 @@ export function appEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, ACCESSIBILITY_ENABLED: '1' }
   delete out.NO_AT_BRIDGE
   return out
+}
+
+/** Full path of a command, following symlinks (google-chrome → /opt/google/chrome/...). */
+function resolveBin(bin: string, env: NodeJS.ProcessEnv): string | null {
+  const dirs = isAbsolute(bin) ? [''] : (env.PATH ?? '').split(delimiter).filter(Boolean)
+  for (const d of dirs) {
+    const p = d ? join(d, bin) : bin
+    if (existsSync(p)) {
+      try {
+        return realpathSync(p)
+      } catch {
+        return p
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Whether a command starts a Chromium-based app (Chrome, Edge, Brave, or an Electron app such as
+ * Lark, Slack or VS Code): their install folder holds Chromium's resource packs. Such apps show an
+ * empty window to AT-SPI unless started with --force-renderer-accessibility; switching it on at
+ * runtime (org.a11y.Status) is not enough, as tested with Electron 45 on X11.
+ */
+export function isChromiumApp(bin: string, env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = existsSync): boolean {
+  const real = resolveBin(bin, env)
+  if (!real) return false
+  const dir = dirname(real)
+  return ['resources.pak', 'chrome_100_percent.pak', 'v8_context_snapshot.bin'].some((f) => exists(join(dir, f)))
 }
 
 export function onPath(bin: string, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -301,6 +330,9 @@ export class LinuxHelper extends EventEmitter<{ input: [HelperEvent] }> implemen
     let argv: string[] | null = entry ? entry.exec : null
     if (!argv && /^[\w.+-]+$/.test(query.trim()) && onPath(query.trim(), this.env)) argv = [query.trim()]
     if (!argv) throw new Error(`没找到应用：${query}。用 mac_list_apps 看正在运行的，或换个名字。`)
+    if (isChromiumApp(argv[0], this.env) && !argv.includes('--force-renderer-accessibility')) {
+      argv = [argv[0], '--force-renderer-accessibility', ...argv.slice(1)]
+    }
     await new Promise<void>((resolve, reject) => {
       const child = spawn(argv![0], argv!.slice(1), { stdio: 'ignore', detached: true, env: appEnv(this.env) })
       child.once('error', () => reject(new Error(`打不开 ${argv![0]}，装了吗？`)))

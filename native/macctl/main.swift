@@ -412,6 +412,29 @@ func axActions(_ el: AXUIElement) -> [String] {
     return arr
 }
 
+/// Apps whose accessibility tree was switched on by us (once per process).
+var axEnabledPids = Set<pid_t>()
+let chromiumBundles: Set<String> = [
+    "com.google.Chrome", "com.google.Chrome.canary", "com.microsoft.edgemac", "com.brave.Browser",
+    "com.vivaldi.Vivaldi", "company.thebrowser.Browser", "org.chromium.Chromium", "com.operasoftware.Opera"
+]
+
+/// Electron apps (Lark, Slack, VS Code, ...) and Chromium browsers only build their accessibility
+/// tree for a screen reader; to anyone else they show an almost empty window. Skydive switches it
+/// on before reading (its AXEnablementAssertion). Electron listens to AXManualAccessibility;
+/// Chromium to AXEnhancedUserInterface, which can disturb window animations, so that one is only
+/// set for known Chromium browsers. Returns true when it was just switched on.
+func enableAccessibility(_ root: AXUIElement, _ app: NSRunningApplication) -> Bool {
+    let pid = app.processIdentifier
+    if axEnabledPids.contains(pid) { return false }
+    axEnabledPids.insert(pid)
+    var on = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success
+    if !on, let b = app.bundleIdentifier, chromiumBundles.contains(b) {
+        on = AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) == .success
+    }
+    return on
+}
+
 func axTree(appQuery: String, maxDepth: Int, maxNodes: Int, windowOnly: Bool) throws -> [String: Any] {
     try requireAccessibility()
     let app: NSRunningApplication
@@ -424,6 +447,8 @@ func axTree(appQuery: String, maxDepth: Int, maxNodes: Int, windowOnly: Bool) th
     }
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 3.0)
+    // The app builds its tree asynchronously after being asked; give it a moment the first time.
+    if enableAccessibility(root, app) { Thread.sleep(forTimeInterval: 0.4) }
 
     axGeneration += 1
     let gen = axGeneration
@@ -745,6 +770,10 @@ func handle(_ cmd: String, _ args: [String: Any]) throws -> Any {
         return ["pid": NSNull()]
     case "watch_input":
         return ["watching": startInputWatch()]
+    case "front":
+        // The app in front, for the voice planner's frame fence.
+        guard let f = NSWorkspace.shared.frontmostApplication else { throw CtlError("No frontmost app") }
+        return appInfo(f)
     case "apps":
         return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(appInfo)
     case "open_app":

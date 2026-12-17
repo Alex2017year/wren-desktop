@@ -387,6 +387,7 @@ const voice = new VoiceController({
     await helper.call('bg_target', { app: o.target ?? '' }).catch(() => undefined)
     const executor = new LineExecutor({
       helper,
+      target: o.target,
       confirm: (title, detail) => voiceConfirm(title, detail),
       markAct: (at, label) => companion.act(at, label)
     })
@@ -405,7 +406,11 @@ const voice = new VoiceController({
       return await runPlanner(text, {
         provider: () => makeProvider({ voice: true } as Conversation),
         capture: () => capturer.screenshot(),
-        axTree: () => helper.call<AXTree>('ax_tree', { app: o.target ?? '', maxDepth: 18, maxNodes: 400, windowOnly: true }, 8000),
+        // The element table follows the app in front: after `open "X"` it must list X, not the app
+        // the user started in (stale #N numbers otherwise point into the wrong app).
+        axTree: () => helper.call<AXTree>('ax_tree', { app: executor.currentApp ?? '', maxDepth: 18, maxNodes: 400, windowOnly: true }, 8000),
+        frameKey: () => frontKey(),
+        platform: process.platform,
         exec: (cmd, ctx) => executor.run(cmd, ctx),
         say: o.say,
         onTurn: o.onTurn,
@@ -426,6 +431,21 @@ async function voiceConfirm(title: string, detail: string): Promise<boolean> {
   const opts = { type: 'question' as const, buttons: ['按下', '不按'], defaultId: 1, cancelId: 1, title, message: title, detail, noLink: true }
   const r = voiceBar && !voiceBar.isDestroyed() ? await dialog.showMessageBox(voiceBar, opts) : await dialog.showMessageBox(opts)
   return r.response === 0
+}
+
+/**
+ * Identity of the window in front, for the voice planner's frame fence. Linux reports the window;
+ * macctl reports the frontmost app (older helpers without `front` fall back to the app list).
+ */
+async function frontKey(): Promise<string | null> {
+  try {
+    const f = await helper.call<{ id?: string; pid: number; app?: string; bundleId?: string }>('front', {}, 2000)
+    return `${f.bundleId ?? f.app ?? ''}#${f.pid}#${f.id ?? ''}`
+  } catch {
+    const apps = await helper.call<RunningApp[]>('apps', {}, 2000).catch(() => [])
+    const a = apps.find((x) => x.active)
+    return a ? `${a.bundleId}#${a.pid}#` : null
+  }
 }
 
 /** The app in front right now, unless it is Wren itself. */

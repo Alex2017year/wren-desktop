@@ -115,7 +115,7 @@ export function systemPrompt(opts: SystemPromptOptions): string {
       '',
       `Computer use is on: you can see and control ${machine}. For native apps prefer mac_ax_tree and`,
       'mac_ax_action (exact, by ref). Use screenshots, clicks and typing when the Accessibility tree does',
-      'not expose what you need. Take a screenshot after actions to check the result. Coordinates are in',
+      'not expose what you need. After a batch of actions you get the screen as it is now; check it before going on. Batch steps that do not need a look in between (e.g. click a field, type, press enter). Coordinates are in',
       `the pixel space of the latest screenshot. ${shortcuts}`.trimEnd(),
       'If the user moves the mouse or presses Stop, they have taken back control: stop and wait for them.'
     )

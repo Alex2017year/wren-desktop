@@ -24,7 +24,11 @@ async function timed<T>(label: string, f: () => Promise<T>): Promise<T> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 app.whenReady().then(async () => {
-  const helper = new LinuxHelper({ scale: () => screen.getPrimaryDisplay().scaleFactor })
+  const extraApps = process.env.WREN_TEST_APPDIR
+  const helper = new LinuxHelper({
+    scale: () => screen.getPrimaryDisplay().scaleFactor,
+    ...(extraApps ? { appDirs: [extraApps, '/usr/share/applications'] } : {})
+  })
   check('helper available', helper.available, helper.available ? '' : helper.unavailableReason())
   const capturer = new ScreenCapturer(() => 1280)
   const driver = new ComputerDriver(helper, capturer, { agentMouseStart: () => {}, agentMouseEnd: () => {} })
@@ -51,7 +55,8 @@ app.whenReady().then(async () => {
     check('ax_tree finds the editor window', tree.nodes.some((n) => n.role === 'AXWindow'), `${tree.nodes.length} nodes`)
     const area = tree.nodes.find((n) => n.role === 'AXTextArea' || n.role === 'AXTextField')
     check('ax_tree finds the text area', !!area, area ? area.ref : text.slice(0, 400))
-    console.log(`AXTREE nodes=${tree.nodes.length} chars=${text.length}`)
+    const raw = formatAXTree(tree, capturer.geometry(), { prune: false })
+    console.log(`AXTREE gedit nodes=${tree.nodes.length} chars raw=${raw.length} pruned=${text.length} lines raw=${raw.split('\n').length} pruned=${text.split('\n').length}`)
 
     if (area) {
       await timed('ax_action focus', () => helper.call('ax_action', { ref: area.ref, action: 'focus' }))
@@ -92,6 +97,23 @@ app.whenReady().then(async () => {
     check('user pointer move is noticed (takeover)', tookOver)
 
     await helper.call('key', { combo: 'ctrl+z' }) // leave the buffer as found
+
+    if (extraApps) {
+      // An Electron app (stands in for Lark/Slack): started by Wren, it must expose its web content.
+      await timed('open_app electron', () => helper.call('open_app', { app: 'Fake Lark' }, 20000))
+      await sleep(2500)
+      const et = await helper.call<AXTree>('ax_tree', { app: 'electron', maxDepth: 40, maxNodes: 600 }, 15000)
+      const eRaw = formatAXTree(et, capturer.geometry(), { prune: false })
+      const ePruned = formatAXTree(et, capturer.geometry())
+      console.log(`AXTREE electron nodes=${et.nodes.length} chars raw=${eRaw.length} pruned=${ePruned.length} lines raw=${eRaw.split('\n').length} pruned=${ePruned.split('\n').length}`)
+      console.log(ePruned)
+      const send = et.nodes.find((n) => n.role === 'AXButton' && /Send report/.test(n.title ?? n.description ?? ''))
+      check('Electron app started by Wren exposes its page (button found)', !!send, `${et.nodes.length} nodes`)
+      if (send) {
+        await helper.call('ax_action', { ref: send.ref, action: 'press' })
+        check('press a web button by ref', true)
+      }
+    }
   } catch (e) {
     check('no exception', false, (e as Error).stack ?? String(e))
   } finally {

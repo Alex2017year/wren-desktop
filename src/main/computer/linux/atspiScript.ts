@@ -19,6 +19,21 @@ from gi.repository import Atspi
 
 Atspi.set_timeout(800, 3000)
 
+# Qt apps build their accessibility tree only when the session says assistive technology is on
+# (what a screen reader does). Best effort. Chromium/Electron apps ignore this at runtime; the
+# helper starts them with --force-renderer-accessibility instead.
+def enable_session_a11y():
+    try:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.freedesktop.DBus.Properties', 'Set',
+                      GLib.Variant('(ssv)', ('org.a11y.Status', 'IsEnabled', GLib.Variant('b', True))),
+                      None, Gio.DBusCallFlags.NONE, 1000, None)
+    except Exception:
+        pass
+
+enable_session_a11y()
+
 ROLES = {
     'push button': 'AXButton', 'toggle button': 'AXCheckBox', 'check box': 'AXCheckBox',
     'radio button': 'AXRadioButton', 'entry': 'AXTextField', 'text': 'AXTextField',
