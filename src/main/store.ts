@@ -36,7 +36,8 @@ const DEFAULTS: StoredSettings = {
   browserFillOnly: false,
   imReplyStyle: '',
   voice: { ...DEFAULT_VOICE },
-  memory: { enabled: true, autoSave: true }
+  memory: { enabled: true, autoSave: true },
+  compaction: { auto: true, threshold: 80, contextWindow: 0 }
 }
 
 function dataDir(): string {
@@ -71,7 +72,8 @@ export class Store {
         openai: { ...DEFAULTS.openai, ...saved.openai },
         deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek },
         voice: { ...DEFAULTS.voice, ...saved.voice },
-        memory: { ...DEFAULTS.memory, ...saved.memory }
+        memory: { ...DEFAULTS.memory, ...saved.memory },
+        compaction: { ...DEFAULTS.compaction, ...saved.compaction }
       }
     }
   }
@@ -109,7 +111,8 @@ export class Store {
         mode: s.voice.mode,
         hasKey: !!s.voice.encryptedKey
       },
-      memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave }
+      memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave },
+      compaction: { ...s.compaction }
     }
   }
 
@@ -153,6 +156,13 @@ export class Store {
     if (update.memory) {
       if (typeof update.memory.enabled === 'boolean') s.memory.enabled = update.memory.enabled
       if (typeof update.memory.autoSave === 'boolean') s.memory.autoSave = update.memory.autoSave
+    }
+    if (update.compaction) {
+      const c = update.compaction
+      if (typeof c.auto === 'boolean') s.compaction.auto = c.auto
+      if (typeof c.threshold === 'number' && Number.isFinite(c.threshold)) s.compaction.threshold = Math.round(Math.min(95, Math.max(50, c.threshold)))
+      if (typeof c.contextWindow === 'number' && Number.isFinite(c.contextWindow))
+        s.compaction.contextWindow = c.contextWindow <= 0 ? 0 : Math.round(Math.min(10_000_000, Math.max(8000, c.contextWindow)))
     }
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()

@@ -56,6 +56,22 @@ export type Part =
       isError?: boolean
     }
   | { type: 'notice'; level: 'info' | 'warning' | 'error'; text: string }
+  /**
+   * Marks a context compaction. Messages before this marker were summarized into `summary`; only
+   * the summary and the messages after the marker are sent to the model. The originals stay in
+   * the stored conversation so the user can read them.
+   */
+  | {
+      type: 'compaction'
+      summary: string
+      /** auto: near the context limit; manual: the user asked; overflow: the model rejected a too-long request. */
+      trigger: 'auto' | 'manual' | 'overflow'
+      /** How many messages (since the previous marker) this summary replaced. */
+      covered: number
+      /** Estimated context size before and after, in tokens. */
+      tokensBefore?: number
+      tokensAfter?: number
+    }
 
 export interface ChatMessage {
   id: string
@@ -67,7 +83,14 @@ export interface ChatMessage {
    * unchanged so thinking blocks stay valid (the API requires an append-only history).
    */
   providerData?: { anthropic?: { model: string; content: unknown[] } }
-  meta?: { model?: string; stopReason?: string; inputTokens?: number; outputTokens?: number }
+  meta?: {
+    model?: string
+    stopReason?: string
+    inputTokens?: number
+    outputTokens?: number
+    /** Everything the request sent (system, tools, history), cached or not, as the provider counted it. */
+    contextTokens?: number
+  }
 }
 
 /** 'chat': plain conversation, no tools. 'work': browser, plugins and (optionally) computer use. */
@@ -120,6 +143,25 @@ export interface Settings {
   imReplyStyle: string
   voice: VoiceSettings
   memory: MemorySettings
+  compaction: CompactionSettings
+}
+
+/** Context compaction: summarize earlier messages when a conversation nears the model's context window. */
+export interface CompactionSettings {
+  /** Compact on its own when the context reaches `threshold` of the window. */
+  auto: boolean
+  /** Percent of the context window (50 to 95) at which auto compaction starts. */
+  threshold: number
+  /** Context window in tokens; 0 = pick from the model name. */
+  contextWindow: number
+}
+
+/** How full a conversation's context is, for the usage pill. */
+export interface ContextUsage {
+  tokens: number
+  window: number
+  /** Whether `tokens` came from the provider's own count (otherwise estimated). */
+  measured: boolean
 }
 
 /** Long-term memory across conversations. */
@@ -187,6 +229,7 @@ export interface SettingsUpdate {
   imReplyStyle?: string
   voice?: Partial<Omit<VoiceSettings, 'hasKey'>> & { apiKey?: string | null }
   memory?: Partial<MemorySettings>
+  compaction?: Partial<CompactionSettings>
 }
 
 export type AgentState =
@@ -203,6 +246,8 @@ export interface AgentEvent {
   state?: AgentState
   error?: string
   done?: boolean
+  /** The conversation's messages changed in place (a compaction marker was inserted): replace the list. */
+  messages?: ChatMessage[]
 }
 
 export interface PermissionStatus {

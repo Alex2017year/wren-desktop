@@ -17,6 +17,7 @@ import type {
   BrowserTabInfo,
   CatalogEntry,
   Conversation,
+  ContextUsage,
   ConversationSummary,
   ConvMode,
   HudState,
@@ -66,7 +67,10 @@ const api = {
     remove: (id: string): Promise<void> => ipcRenderer.invoke('conv:delete', id),
     setComputerUse: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('conv:setComputerUse', id, on),
     setMode: (id: string, mode: ConvMode): Promise<void> => ipcRenderer.invoke('conv:setMode', id, mode),
-    setDisabledPlugins: (id: string, ids: string[]): Promise<void> => ipcRenderer.invoke('conv:setDisabledPlugins', id, ids)
+    setDisabledPlugins: (id: string, ids: string[]): Promise<void> => ipcRenderer.invoke('conv:setDisabledPlugins', id, ids),
+    /** Summarize earlier messages: through `uptoMessageId`, or all but the newest ones. Resolves to the updated conversation. */
+    compact: (id: string, uptoMessageId?: string): Promise<Conversation> => ipcRenderer.invoke('conv:compact', id, uptoMessageId),
+    contextUsage: (id: string): Promise<ContextUsage | null> => ipcRenderer.invoke('conv:contextUsage', id)
   },
   agent: {
     send: (id: string, parts: Part[]): Promise<void> => ipcRenderer.invoke('agent:send', id, parts),

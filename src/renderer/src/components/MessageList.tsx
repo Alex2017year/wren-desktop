@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Attachment, ChatMessage, Part, ToolResultContent } from '@shared/types'
+import type { Attachment, ChatMessage, ContextUsage, Part, ToolResultContent } from '@shared/types'
 import { IconCheck, IconCopy, IconInsert } from './icons'
 
 /** A ```reply block: a ready-to-send IM reply with Insert and Copy. */
@@ -53,7 +53,16 @@ const mdComponents = {
 
 type ToolResult = Extract<Part, { type: 'tool_result' }>
 
-export function MessageList(props: { messages: ChatMessage[]; draft: ChatMessage | null; activity?: string }): React.JSX.Element {
+type CompactionInfo = Extract<Part, { type: 'compaction' }>
+const compactionOf = (m: ChatMessage): CompactionInfo | undefined => m.parts.find((p): p is CompactionInfo => p.type === 'compaction')
+
+export function MessageList(props: {
+  messages: ChatMessage[]
+  draft: ChatMessage | null
+  activity?: string
+  /** 压缩到这里: summarize this message and everything before it. Absent while the conversation runs. */
+  onCompact?: (messageId: string) => void
+}): React.JSX.Element {
   const { messages, draft } = props
   const results = useMemo(() => {
     const m = new Map<string, ToolResult>()
@@ -67,11 +76,26 @@ export function MessageList(props: { messages: ChatMessage[]; draft: ChatMessage
   }, [messages.length, draft])
 
   const visible = messages.filter((m) => m.parts.some((p) => p.type !== 'tool_result'))
+  // Messages before each compaction marker fold into a group the user can open; the model no longer sees them.
+  const blocks: React.ReactNode[] = []
+  let pending: ChatMessage[] = []
+  for (const m of visible) {
+    const c = compactionOf(m)
+    if (!c) {
+      pending.push(m)
+      continue
+    }
+    if (pending.length) blocks.push(<CompactedGroup key={`g-${m.id}`} messages={pending} results={results} />)
+    blocks.push(<CompactionCard key={m.id} part={c} />)
+    pending = []
+  }
+  for (const m of pending) {
+    const canCut = !!props.onCompact && m.parts.some((p) => p.type !== 'notice')
+    blocks.push(<MessageItem key={m.id} message={m} results={results} onCompact={canCut ? () => props.onCompact!(m.id) : undefined} />)
+  }
   return (
     <div className="messages">
-      {visible.map((m) => (
-        <MessageItem key={m.id} message={m} results={results} />
-      ))}
+      {blocks}
       {draft && <MessageItem message={draft} results={results} live />}
       {props.activity && <div className="activity">{props.activity}</div>}
       <div ref={end} />
@@ -79,7 +103,66 @@ export function MessageList(props: { messages: ChatMessage[]; draft: ChatMessage
   )
 }
 
-function MessageItem(props: { message: ChatMessage; results: Map<string, ToolResult>; live?: boolean }): React.JSX.Element {
+const TRIGGER_LABEL: Record<CompactionInfo['trigger'], string> = {
+  auto: '接近上限，自动压缩',
+  manual: '手动压缩',
+  overflow: '超出上限后压缩'
+}
+
+const kTokens = (n?: number): string => (n === undefined ? '?' : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+function CompactedGroup(props: { messages: ChatMessage[]; results: Map<string, ToolResult> }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <details className="compacted" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>早前 {props.messages.length} 条消息已压缩，点开回看原文</summary>
+      {open && props.messages.map((m) => <MessageItem key={m.id} message={m} results={props.results} />)}
+    </details>
+  )
+}
+
+function CompactionCard({ part }: { part: CompactionInfo }): React.JSX.Element {
+  return (
+    <div className="compaction">
+      <div className="compaction-line">
+        <span className="compaction-rule" />
+        <span className="compaction-label">
+          上下文已压缩 · {TRIGGER_LABEL[part.trigger]} · 约 {kTokens(part.tokensBefore)} → {kTokens(part.tokensAfter)} tokens
+        </span>
+        <span className="compaction-rule" />
+      </div>
+      <details className="compaction-summary">
+        <summary>查看摘要（Wren 之后只看这段摘要和下面的消息）</summary>
+        <div className="md">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{part.summary}</ReactMarkdown>
+        </div>
+      </details>
+    </div>
+  )
+}
+
+/** 上下文 45% · 压缩: how full the conversation is, and a button to compact now. */
+export function ContextPill(props: { usage: ContextUsage; threshold: number; busy: boolean; onCompact: () => void }): React.JSX.Element {
+  const { tokens, window, measured } = props.usage
+  const pct = Math.min(100, Math.round((tokens / window) * 100))
+  const level = pct >= props.threshold ? 'high' : pct >= props.threshold - 20 ? 'mid' : 'low'
+  return (
+    <div
+      className={`ctx-pill ctx-${level}`}
+      title={`${measured ? '' : '估算'}约 ${kTokens(tokens)} / ${kTokens(window)} tokens。到 ${props.threshold}% 时会自动压缩；也可以在某条消息上选“压缩到这里”。`}
+    >
+      <span className="ctx-bar">
+        <span style={{ width: `${pct}%` }} />
+      </span>
+      <span>上下文 {pct}%</span>
+      <button className="ctx-btn" disabled={props.busy} onClick={props.onCompact} title="把较早的消息压缩成摘要，保留最近几条">
+        压缩
+      </button>
+    </div>
+  )
+}
+
+function MessageItem(props: { message: ChatMessage; results: Map<string, ToolResult>; live?: boolean; onCompact?: () => void }): React.JSX.Element {
   const { message, results } = props
   const user = message.role === 'user'
   return (
@@ -90,6 +173,11 @@ function MessageItem(props: { message: ChatMessage; results: Map<string, ToolRes
         ))}
         {props.live && message.parts.length === 0 && <span className="typing">思考中…</span>}
       </div>
+      {props.onCompact && (
+        <button className="msg-compact" onClick={props.onCompact} title="把这条和之前的消息压缩成摘要，之后的保持原样">
+          压缩到这里
+        </button>
+      )}
     </div>
   )
 }
@@ -122,6 +210,7 @@ function PartView({ part, results }: { part: Part; results: Map<string, ToolResu
     case 'notice':
       return <div className={`notice notice-${part.level}`}>{part.text}</div>
     case 'tool_result':
+    case 'compaction':
       return null
   }
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentEvent, ChatMessage, ConfirmAnswer, ConfirmRequest, Conversation, Part, Settings, ToolResultContent } from '@shared/types'
+import type { AgentEvent, ChatMessage, ConfirmAnswer, ConfirmRequest, ContextUsage, Conversation, Part, Settings, ToolResultContent } from '@shared/types'
 import { COMPUTER_MEMBERS, describeMember, type ComputerMember } from '../computer/driver'
 import type { ComputerPort, InterruptReason } from '../computer/runtime'
 
@@ -10,6 +10,17 @@ export const GUIDE_REFUSAL =
 import { toolInputSchema, ToolDeclined, type ToolContext, type ToolSpec } from '../tools/types'
 import { systemPrompt } from './systemPrompt'
 import { pruneOldScreenshots } from './history'
+import {
+  buildCompaction,
+  compactionSettings,
+  contextView,
+  contextWindowFor,
+  fixedTokens,
+  isContextOverflow,
+  measureContext,
+  MANUAL_KEEP_RATIO,
+  type CompactionPart
+} from './compaction'
 
 /** Computer actions that look but do not change the screen; no screenshot is added after them. */
 const LOOK_MEMBERS = new Set<string>(['screenshot', 'zoom', 'cursor_position'])
@@ -21,7 +32,8 @@ import {
   asComputerCall,
   NOT_EXECUTED_AFTER_FAILURE,
   NOT_EXECUTED_INTERRUPTED,
-  type Provider
+  type Provider,
+  type ToolDecl
 } from './providers/types'
 
 export interface ConversationStore {
@@ -130,29 +142,48 @@ export class AgentRunner {
       await commit({ id: randomUUID(), role: 'user', parts: userParts, createdAt: Date.now() })
 
       const provider = this.deps.provider(settings, conv)
-      const chatOnly = conv.mode === 'chat'
-      const computerOn = conv.computerUse && !chatOnly
-      const tools = this.deps.tools(conv)
+      const { tools, decls, system, computerOn } = await this.prepare(conv)
       const byName = new Map(tools.map((t) => [t.name, t]))
-      const decls = tools.map((t) => ({ name: t.name, description: t.description, inputSchema: toolInputSchema(t) }))
-      const system = this.deps.system
-        ? await this.deps.system(conv)
-        : systemPrompt({ computerUse: computerOn, platform: this.deps.platform ?? process.platform })
       const confirm = opts.confirm ?? this.deps.confirm ?? (async () => 'deny' as const)
+      const comp = compactionSettings(settings)
+      const window = contextWindowFor(settings, provider.model)
+      const fixed = fixedTokens(system, decls, computerOn)
+      let autoFailed = false
 
       for (let step = 1; step <= settings.maxSteps; step++) {
         if (ctrl.signal.aborted) break
         emit({ conversationId, state: { status: 'running', step } })
+        // Near the window: summarize the earlier messages before sending.
+        if (comp.auto && !autoFailed && measureContext(conv.messages, fixed, this.prune).tokens >= (window * comp.threshold) / 100) {
+          try {
+            await this.compactInPlace(conv, provider, { trigger: 'auto', window, fixed, signal: ctrl.signal, step })
+          } catch (e) {
+            if (ctrl.signal.aborted) throw e
+            autoFailed = true
+            await commit(notice('warning', `自动压缩上下文没有成功：${friendlyError(e)}。先按原样继续。`))
+          }
+        }
         const draftId = randomUUID()
-        const out = await provider.runTurn({
-          system,
-          history: pruneOldScreenshots(conv.messages, this.deps.keepScreenshots ?? KEEP_SCREENSHOTS),
-          tools: decls,
-          computer: computerOn,
-          signal: ctrl.signal,
-          onPartial: (parts) =>
-            emit({ conversationId, message: { id: draftId, role: 'assistant', parts, createdAt: Date.now() } })
-        })
+        const turn = (): ReturnType<Provider['runTurn']> =>
+          provider.runTurn({
+            system,
+            history: this.history(conv),
+            tools: decls,
+            computer: computerOn,
+            signal: ctrl.signal,
+            onPartial: (parts) =>
+              emit({ conversationId, message: { id: draftId, role: 'assistant', parts, createdAt: Date.now() } })
+          })
+        let out: Awaited<ReturnType<Provider['runTurn']>>
+        try {
+          out = await turn()
+        } catch (e) {
+          // The model said the request is too long: compact, then try this step once more.
+          if (ctrl.signal.aborted || !isContextOverflow(e)) throw e
+          const done = await this.compactInPlace(conv, provider, { trigger: 'overflow', window, fixed, signal: ctrl.signal, step })
+          if (!done) throw e
+          out = await turn()
+        }
         await commit({
           id: draftId,
           role: 'assistant',
@@ -161,6 +192,12 @@ export class AgentRunner {
           providerData: out.providerData,
           meta: out.meta
         })
+        if (out.meta.stopReason === 'model_context_window_exceeded' && !ctrl.signal.aborted) {
+          // The answer ran into the end of the window: make room so "继续" has space to finish.
+          const done = await this.compactInPlace(conv, provider, { trigger: 'overflow', window, fixed, signal: ctrl.signal, step }).catch(() => null)
+          if (done) await commit(notice('info', '上下文满了，我已把前文压缩成摘要。可以说“继续”。'))
+          break
+        }
         if (out.stopReason !== 'tool_use') break
 
         const calls = out.parts.filter((p): p is ToolCall => p.type === 'tool_call')
@@ -189,6 +226,92 @@ export class AgentRunner {
       emit({ conversationId, state: { status: 'idle' }, done: true })
     }
     return produced
+  }
+
+  /** Tools, their declarations and the system prompt for a conversation. */
+  private async prepare(conv: Conversation): Promise<{ tools: ToolSpec[]; decls: ToolDecl[]; system: string; computerOn: boolean }> {
+    const computerOn = conv.computerUse && conv.mode !== 'chat'
+    const tools = this.deps.tools(conv)
+    const decls = tools.map((t) => ({ name: t.name, description: t.description, inputSchema: toolInputSchema(t) }))
+    const system = this.deps.system
+      ? await this.deps.system(conv)
+      : systemPrompt({ computerUse: computerOn, platform: this.deps.platform ?? process.platform })
+    return { tools, decls, system, computerOn }
+  }
+
+  /** The messages sent to the model: the latest summary and what came after it, with old screenshots trimmed. */
+  history(conv: Conversation): ChatMessage[] {
+    return this.prune(contextView(conv.messages))
+  }
+
+  private prune = (view: ChatMessage[]): ChatMessage[] => pruneOldScreenshots(view, this.deps.keepScreenshots ?? KEEP_SCREENSHOTS)
+
+  /** Inserts a compaction marker into the conversation and saves it. Returns null when there was nothing to compact. */
+  private async compactInPlace(
+    conv: Conversation,
+    provider: Provider,
+    args: { trigger: CompactionPart['trigger']; window: number; fixed: number; signal: AbortSignal; step: number; upto?: number; keepRatio?: number }
+  ): Promise<ChatMessage | null> {
+    const { emit } = this.deps
+    emit({ conversationId: conv.id, state: { status: 'running', step: args.step, activity: '正在压缩上下文…' } })
+    const built = await buildCompaction(conv.messages, provider, { ...args, transform: this.prune })
+    if (!built || args.signal.aborted) return null
+    conv.messages.splice(built.insertAt, 0, built.marker)
+    conv.updatedAt = Date.now()
+    await this.deps.store.saveConversation(conv)
+    emit({ conversationId: conv.id, messages: [...conv.messages] })
+    emit({ conversationId: conv.id, state: { status: 'running', step: args.step } })
+    return built.marker
+  }
+
+  /**
+   * The user asked to compact: through `uptoMessageId` ("压缩到这里"), or, without it, all but
+   * the newest messages. Throws with a plain reason when there is nothing to compact.
+   */
+  async compact(conversationId: string, uptoMessageId?: string): Promise<Conversation> {
+    if (this.running.has(conversationId)) throw new Error('这个对话正在运行，等它停下再压缩。')
+    const conv = await this.deps.store.getConversation(conversationId)
+    if (!conv) throw new Error('Conversation not found')
+    const ctrl = new AbortController()
+    this.running.set(conversationId, ctrl)
+    const { emit } = this.deps
+    try {
+      const settings = this.deps.store.getSettings()
+      const provider = this.deps.provider(settings, conv)
+      const { decls, system, computerOn } = await this.prepare(conv)
+      let upto: number | undefined
+      if (uptoMessageId) {
+        upto = conv.messages.findIndex((m) => m.id === uptoMessageId)
+        if (upto < 0) throw new Error('找不到这条消息。')
+      }
+      const marker = await this.compactInPlace(conv, provider, {
+        trigger: 'manual',
+        window: contextWindowFor(settings, provider.model),
+        fixed: fixedTokens(system, decls, computerOn),
+        signal: ctrl.signal,
+        step: 0,
+        upto,
+        keepRatio: MANUAL_KEEP_RATIO
+      })
+      if (!marker && !ctrl.signal.aborted) throw new Error('这里之前没有可以压缩的内容。')
+      return conv
+    } catch (e) {
+      throw new Error(ctrl.signal.aborted ? '已停止压缩。' : `压缩没有成功：${friendlyError(e)}`)
+    } finally {
+      this.running.delete(conversationId)
+      emit({ conversationId, state: { status: 'idle' }, done: true })
+    }
+  }
+
+  /** How full the conversation's context is (for the usage pill). */
+  async contextUsage(conversationId: string): Promise<ContextUsage | null> {
+    const conv = await this.deps.store.getConversation(conversationId)
+    if (!conv) return null
+    const settings = this.deps.store.getSettings()
+    const provider = this.deps.provider(settings, conv)
+    const { decls, system, computerOn } = await this.prepare(conv)
+    const m = measureContext(conv.messages, fixedTokens(system, decls, computerOn), this.prune)
+    return { tokens: m.tokens, window: contextWindowFor(settings, provider.model), measured: m.measured }
   }
 
   /** A crash can leave tool calls without results; the APIs reject that, so answer them. */

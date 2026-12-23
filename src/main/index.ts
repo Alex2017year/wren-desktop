@@ -692,6 +692,10 @@ function registerIpc(): void {
     void runner.send(id, parts).catch((err) => send('agent:event', { conversationId: id, error: errMsg(err), done: true }))
   })
   ipcMain.handle('agent:stop', (_e, id: string) => runner.stop(id))
+  ipcMain.handle('conv:compact', (_e, id: string, uptoMessageId?: string) =>
+    runner.compact(String(id), typeof uptoMessageId === 'string' ? uptoMessageId : undefined)
+  )
+  ipcMain.handle('conv:contextUsage', (_e, id: string) => runner.contextUsage(String(id)).catch(() => null))
   ipcMain.on('hud:stop', () => {
     // The HUD stops whatever is driving the Mac.
     for (const id of runner.runningIds()) runner.stop(id)
