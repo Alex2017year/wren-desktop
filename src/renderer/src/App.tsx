@@ -5,6 +5,7 @@ import type {
   Attachment,
   ChatMessage,
   Conversation,
+  ContextUsage,
   ConversationSummary,
   ConvMode,
   ImExtension,
@@ -18,7 +19,7 @@ import type {
   SopEntry,
   SopSimilar
 } from '@shared/types'
-import { MessageList } from './components/MessageList'
+import { ContextPill, MessageList } from './components/MessageList'
 import { Composer } from './components/Composer'
 import { RightPanel, type AskPeek, type RightPanelHandle } from './components/RightPanel'
 import { SettingsDialog } from './components/SettingsDialog'
@@ -173,6 +174,10 @@ export function App(): React.JSX.Element {
           return
         }
         if (e.message) setDraft(e.message)
+        if (e.messages) {
+          const list = e.messages
+          setConv((c) => (c && c.id === e.conversationId ? { ...c, messages: list } : c))
+        }
         if (e.committed) {
           const m = e.committed
           setConv((c) => (c && c.id === e.conversationId && !c.messages.some((x) => x.id === m.id) ? { ...c, messages: [...c.messages, m] } : c))
@@ -301,6 +306,33 @@ export function App(): React.JSX.Element {
   }
 
   const saveSettings = async (u: SettingsUpdate): Promise<void> => setSettings(await window.wren.settings.update(u))
+
+  /** 压缩上下文: through one message ("压缩到这里"), or everything but the newest messages. */
+  const compact = async (uptoMessageId?: string): Promise<void> => {
+    if (!conv || running.has(conv.id)) return
+    const id = conv.id
+    setError('')
+    setRunning((r) => new Set(r).add(id))
+    try {
+      const c = await window.wren.conversations.compact(id, uptoMessageId)
+      if (convId.current === id) setConv(c)
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    }
+  }
+
+  // How full the context is, refreshed whenever the message count changes and the run is idle.
+  const [usage, setUsage] = useState<ContextUsage | null>(null)
+  const msgCount = conv?.messages.length ?? 0
+  const convIsRunning = !!conv && running.has(conv.id)
+  useEffect(() => {
+    if (!activeId || convIsRunning) return
+    let live = true
+    void window.wren.conversations.contextUsage(activeId).then((u) => live && setUsage(u))
+    return () => {
+      live = false
+    }
+  }, [activeId, msgCount, convIsRunning, settings])
 
   const isRunning = !!conv && running.has(conv.id)
   const activity = isRunning && state.status !== 'idle' ? state.activity : undefined
@@ -489,8 +521,15 @@ export function App(): React.JSX.Element {
           </div>
         ) : (
           <>
-            {conv ? <MessageList messages={conv.messages} draft={draft} activity={activity} /> : <div className="messages" />}
+            {conv ? (
+              <MessageList messages={conv.messages} draft={draft} activity={activity} onCompact={isRunning ? undefined : (id) => void compact(id)} />
+            ) : (
+              <div className="messages" />
+            )}
             {error && <div className="error-bar">{error}</div>}
+            {usage && conv && conv.messages.length > 0 && (
+              <ContextPill usage={usage} threshold={settings?.compaction?.threshold ?? 80} busy={isRunning} onCompact={() => void compact()} />
+            )}
             {composer(false)}
           </>
         )}

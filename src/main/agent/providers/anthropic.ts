@@ -156,9 +156,18 @@ function finishTurn(msg: BetaMessage, requested: string): TurnOutput {
       model: msg.model,
       stopReason: msg.stop_reason ?? undefined,
       inputTokens: msg.usage?.input_tokens,
-      outputTokens: msg.usage?.output_tokens
+      outputTokens: msg.usage?.output_tokens,
+      contextTokens: contextTokensOf(msg.usage)
     }
   }
+}
+
+/** input_tokens counts only the uncached part; the context also holds what was read from or written to the cache. */
+export function contextTokensOf(
+  usage: { input_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null } | null | undefined
+): number | undefined {
+  if (!usage || typeof usage.input_tokens !== 'number') return undefined
+  return usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
 }
 
 export function fromAnthropicContent(content: BetaContentBlock[]): Part[] {

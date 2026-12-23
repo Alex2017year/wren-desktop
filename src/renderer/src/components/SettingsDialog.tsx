@@ -41,6 +41,9 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
   const [dKey, setDKey] = useState('')
   const [maxEdge, setMaxEdge] = useState(s.screenshotMaxEdge)
   const [maxSteps, setMaxSteps] = useState(s.maxSteps)
+  const [cAuto, setCAuto] = useState(s.compaction?.auto ?? true)
+  const [cThreshold, setCThreshold] = useState(s.compaction?.threshold ?? 80)
+  const [cWindow, setCWindow] = useState(s.compaction?.contextWindow ?? 0)
   const [approval, setApproval] = useState(s.computerApproval)
   const [hideWin, setHideWin] = useState(s.hideWindowDuringComputerUse)
   const [replyStyle, setReplyStyle] = useState(s.imReplyStyle ?? '')
@@ -69,6 +72,7 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
       deepseek: { model: dModel.trim(), baseURL: dBase.trim(), effort: dEffort, ...(dKey ? { apiKey: dKey.trim() } : {}) },
       screenshotMaxEdge: maxEdge,
       maxSteps,
+      compaction: { auto: cAuto, threshold: cThreshold, contextWindow: cWindow },
       computerApproval: approval,
       hideWindowDuringComputerUse: hideWin,
       browserFillOnly: fillOnly,
@@ -236,6 +240,19 @@ export function SettingsDialog(props: { settings: Settings; onSave: (u: Settings
               <label>
                 每条消息最多步数
                 <input type="number" min={1} max={300} value={maxSteps} onChange={(e) => setMaxSteps(Number(e.target.value))} />
+              </label>
+                <h4 className="settings-sub">上下文压缩</h4>
+              <label className="check">
+                <input type="checkbox" checked={cAuto} onChange={(e) => setCAuto(e.target.checked)} />
+                对话接近上下文上限时，自动把早前的消息压缩成摘要再继续（原消息仍可回看）
+              </label>
+              <label>
+                到多少时压缩（上下文窗口的百分比）
+                <input type="number" min={50} max={95} value={cThreshold} disabled={!cAuto} onChange={(e) => setCThreshold(Number(e.target.value))} />
+              </label>
+              <label>
+                上下文窗口（tokens，0 = 按模型自动判断）
+                <input type="number" min={0} step={1000} value={cWindow} onChange={(e) => setCWindow(Number(e.target.value))} />
               </label>
               </>
             )}
