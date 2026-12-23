@@ -154,3 +154,9 @@ export const IconMemory = svg(
     <path d="M12 4v16M9 10h3M12 14h3" />
   </>
 )
+export const IconClock = svg(
+  <>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5V12l3 2" />
+  </>
+)

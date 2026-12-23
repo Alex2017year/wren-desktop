@@ -1,7 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, globalShortcut, session, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, screen, shell, globalShortcut, session, systemPreferences } from 'electron'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import type {
   Attachment,
   BrowserCommand,
@@ -22,7 +22,9 @@ import type {
   PermissionStatus,
   PluginInput,
   SettingsUpdate,
+  SchedulerView,
   SopLibraryInfo,
+  TaskInput,
   ToolPolicy,
   VoiceSettings,
   VoiceState
@@ -62,6 +64,12 @@ import { readJSON, writeJSON } from './util/files'
 import { MemoryStore } from './memory/store'
 import { memoryTools } from './memory/tools'
 import { memoryPrompt, SENSITIVE_ZH, sensitiveKind } from './memory/format'
+import { Scheduler, type SchedulerData } from './scheduler/scheduler'
+import { executeTask } from './scheduler/execute'
+import { schedulerTools } from './scheduler/tools'
+import { Background } from './scheduler/background'
+import type { ComputerPort } from './computer/runtime'
+import type { RunnerDeps } from './agent/runner'
 
 // Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
 app.userAgentFallback = app.userAgentFallback
@@ -211,11 +219,23 @@ const memoryOn = (): boolean => store.getSettings().memory.enabled
 const memoryToolList = memoryTools(memory, () => store.getSettings().memory)
 memory.on('changed', (v) => send('memory:changed', v))
 
-const runner = new AgentRunner({
+// ---- 定时任务: tasks Wren runs by itself at set times, also with the window closed. ----
+const scheduler = new Scheduler({
+  load: () => readJSON<SchedulerData>(join(userData, 'scheduler.json')),
+  save: (d) => writeJSON(join(userData, 'scheduler.json'), d),
+  // runner and bgRunner are made below; this only runs once a task is due.
+  execute: (task, run, signal) => executeTask(task, run, signal, { store, runner: bgRunner, busyElsewhere: (id) => runner.isRunning(id) })
+})
+const schedulerToolList = schedulerTools(scheduler)
+
+const runnerDeps: RunnerDeps = {
   store,
   provider: (_settings, conv) => makeProvider(conv),
   tools: (conv) =>
-    buildTools({ browser, helper, capturer, plugins, im, companion, memory: { tools: memoryToolList, enabled: memoryOn } }, conv),
+    buildTools(
+      { browser, helper, capturer, plugins, im, companion, memory: { tools: memoryToolList, enabled: memoryOn }, scheduler: schedulerToolList },
+      conv
+    ),
   system: async (conv) => {
     const off = conv.disabledPlugins ?? []
     const on = memoryOn()
@@ -237,6 +257,57 @@ const runner = new AgentRunner({
   confirm: confirmDialog,
   computer,
   emit: (e) => send('agent:event', e)
+}
+const runner = new AgentRunner(runnerDeps)
+
+/**
+ * Scheduled runs use their own runner. It never drives the computer, so a run that starts while
+ * you use computer use in a conversation can't end or take over your session; and it never asks
+ * (nobody may be there to answer), so every approval is declined.
+ */
+const noComputer: ComputerPort = {
+  beginTurn: () => {},
+  ensure: async () => {
+    throw new Error('定时任务运行时不能操控电脑。')
+  },
+  run: async () => {
+    throw new Error('定时任务运行时不能操控电脑。')
+  },
+  setActivity: () => {},
+  endTurn: () => {}
+}
+const bgRunner = new AgentRunner({ ...runnerDeps, computer: noComputer, confirm: async () => 'deny', autoScreenshot: false })
+
+function schedulerView(): SchedulerView {
+  return {
+    tasks: scheduler.list(),
+    runs: scheduler.recentRuns(50),
+    runningTaskId: scheduler.runningTaskId(),
+    notificationsSupported: Notification.isSupported(),
+    platform: process.platform
+  }
+}
+scheduler.on('changed', () => send('scheduler:changed', schedulerView()))
+// A run's conversation is made in the main process; tell the window to show it in the list.
+scheduler.on('finished', () => send('scheduler:changed', schedulerView()))
+
+const background = new Background({
+  scheduler,
+  settings: () => store.getSettings().background,
+  window: () => mainWindow,
+  showWindow: async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) createMainWindow()
+    const win = mainWindow!
+    if (win.webContents.isLoading()) await new Promise<void>((r) => win.webContents.once('did-finish-load', () => r()))
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    return win
+  },
+  openInWindow: (target) => send('scheduler:open', target),
+  notifyLog: process.env['WREN_NOTIFY_LOG']
+    ? (n) => void appendFile(process.env['WREN_NOTIFY_LOG']!, JSON.stringify(n) + '\n').catch(() => {})
+    : undefined
 })
 
 // ---- Right panel: main asks the renderer to open, switch or close tabs. ----
@@ -527,7 +598,7 @@ function bindVoiceShortcut(v: VoiceSettings): string | null {
   return null
 }
 
-function createMainWindow(): void {
+function createMainWindow(opts: { hidden?: boolean } = {}): void {
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
@@ -547,8 +618,10 @@ function createMainWindow(): void {
       webviewTag: true
     }
   })
-  mainWindow.once('ready-to-show', () => mainWindow?.show())
+  if (!opts.hidden) mainWindow.once('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => (mainWindow = null))
+  // With background running on, closing hides the window (its browser tabs stay alive for scheduled runs).
+  background.attach(mainWindow)
   // Links in chat open in the system browser; the app window itself never navigates away.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) void shell.openExternal(url)
@@ -594,6 +667,7 @@ function registerIpc(): void {
   ipcMain.handle('settings:update', async (_e, u: SettingsUpdate) => {
     const before = store.getSettings().voice
     const next = await store.updateSettings(u)
+    if (u.background) background.applySettings()
     if (u.voice && (before.shortcut !== next.voice.shortcut || before.enabled !== next.voice.enabled)) {
       const err = bindVoiceShortcut(next.voice)
       if (err) throw new Error(err)
@@ -653,6 +727,32 @@ function registerIpc(): void {
     return (await shell.openPath(memory.folder)) === ''
   })
 
+  ipcMain.handle('scheduler:get', () => schedulerView())
+  ipcMain.handle('scheduler:create', async (_e, input: TaskInput) => {
+    await scheduler.create(input, 'user')
+    return schedulerView()
+  })
+  ipcMain.handle('scheduler:update', async (_e, id: string, patch: Partial<TaskInput>) => {
+    await scheduler.update(String(id), patch ?? {})
+    return schedulerView()
+  })
+  ipcMain.handle('scheduler:setEnabled', async (_e, id: string, on: boolean) => {
+    await scheduler.setEnabled(String(id), !!on)
+    return schedulerView()
+  })
+  ipcMain.handle('scheduler:remove', async (_e, id: string) => {
+    await scheduler.remove(String(id))
+    return schedulerView()
+  })
+  ipcMain.handle('scheduler:runNow', (_e, id: string) => {
+    scheduler.runNow(String(id))
+    return schedulerView()
+  })
+  ipcMain.handle('scheduler:stop', (_e, id: string) => {
+    scheduler.stop(String(id))
+    return schedulerView()
+  })
+
   ipcMain.handle('conv:list', () => store.listConversations())
   ipcMain.handle('conv:get', (_e, id: string) => store.getConversation(id))
   ipcMain.handle('conv:new', async (_e, init?: { mode?: ConvMode; computerUse?: boolean; disabledPlugins?: string[] }) => {
@@ -682,19 +782,28 @@ function registerIpc(): void {
   )
   ipcMain.handle('conv:delete', (_e, id: string) => {
     runner.stop(id)
+    bgRunner.stop(id)
     worklog.forget(id)
     return store.deleteConversation(id)
   })
   ipcMain.handle('conv:setComputerUse', (_e, id: string, on: boolean) => editConv(id, (c) => (c.computerUse = !!on)))
 
   ipcMain.handle('agent:send', (_e, id: string, parts: Part[]) => {
+    if (bgRunner.isRunning(id)) throw new Error('定时任务正在这个对话里运行，等它跑完再发。')
     // Runs in the background; progress arrives as agent:event.
     void runner.send(id, parts).catch((err) => send('agent:event', { conversationId: id, error: errMsg(err), done: true }))
   })
-  ipcMain.handle('agent:stop', (_e, id: string) => runner.stop(id))
-  ipcMain.handle('conv:compact', (_e, id: string, uptoMessageId?: string) =>
-    runner.compact(String(id), typeof uptoMessageId === 'string' ? uptoMessageId : undefined)
-  )
+  ipcMain.handle('agent:stop', (_e, id: string) => {
+    runner.stop(id)
+    // Stopping a scheduled run from its conversation stops the run (and records it as stopped).
+    const task = scheduler.runningTaskId()
+    if (bgRunner.isRunning(id) && task) scheduler.stop(task)
+    bgRunner.stop(id)
+  })
+  ipcMain.handle('conv:compact', (_e, id: string, uptoMessageId?: string) => {
+    if (bgRunner.isRunning(String(id))) throw new Error('定时任务正在这个对话里运行，等它跑完再压缩。')
+    return runner.compact(String(id), typeof uptoMessageId === 'string' ? uptoMessageId : undefined)
+  })
   ipcMain.handle('conv:contextUsage', (_e, id: string) => runner.contextUsage(String(id)).catch(() => null))
   ipcMain.on('hud:stop', () => {
     // The HUD stops whatever is driving the Mac.
@@ -1002,7 +1111,13 @@ async function fileAttachment(path: string): Promise<Attachment> {
   throw new Error(`${name} 不是文本、PDF 或图片，暂时不能附加。`)
 }
 
+// One Wren per profile: opening it again brings the running (maybe hidden) window back.
+const singleInstance = app.requestSingleInstanceLock()
+if (!singleInstance) app.quit()
+app.on('second-instance', () => void background.showWindow())
+
 app.whenReady().then(async () => {
+  if (!singleInstance) return
   await store.init()
   await Promise.all([history.init(), im.init(), knowledge.init(), groundedMetrics.init(), worklog.init()])
   const sopCfg = await readJSON<{ dir?: string }>(sopConfigFile)
@@ -1024,7 +1139,11 @@ app.whenReady().then(async () => {
     const media = (details as { mediaTypes?: string[] }).mediaTypes ?? []
     cb(!!voiceBar && !voiceBar.isDestroyed() && wc === voiceBar.webContents && media.length > 0 && media.every((m) => m === 'audio'))
   })
-  createMainWindow()
+  const startHidden = Background.startedHidden()
+  const launchedAt = Date.now()
+  createMainWindow({ hidden: startHidden })
+  background.start()
+  await scheduler.init()
   const shortcutErr = bindVoiceShortcut(store.getSettings().voice)
   if (shortcutErr) console.warn(shortcutErr)
   // Development aid: WREN_SMOKE_SCREENSHOT=/path/out.png saves a picture of the window and quits.
@@ -1055,12 +1174,16 @@ app.whenReady().then(async () => {
       await writeFile(join(voiceDir, 'voice-state.json'), JSON.stringify({ state: voice.getState(), marks, barText }, null, 2))
       app.exit(0)
     }, 4000)
+  // Dock icon clicked: bring back the main window, hidden or closed.
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
+    // macOS may send activate as a hidden login launch finishes; that one should stay hidden.
+    if (startHidden && Date.now() - launchedAt < 3000) return
+    void background.showWindow()
   })
 })
 
 app.on('will-quit', () => {
+  scheduler.dispose()
   globalShortcut.unregisterAll()
   helper.stop()
   im.stop()

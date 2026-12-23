@@ -230,6 +230,7 @@ function toolLabel(name: string, input: Record<string, unknown>, toolset?: strin
     const t = String(input.text ?? '').slice(0, 40)
     return input.action === 'delete' ? `记忆 · 忘掉 ${String(input.id ?? '')}` : input.action === 'update' ? `记忆 · 改成 “${t}”` : `记忆 · 记下 “${t}”`
   }
+  if (name === 'schedule_task') return input.action === 'list' ? '定时任务 · 查看' : `定时任务 · 新建 “${String(input.name ?? '').slice(0, 30)}”`
   return `${name.replace(/^browser_/, '浏览器 · ').replace(/^mac_/, 'Mac · ').replace(/^im_/, 'IM · ')}${arg ? ` ${String(arg).slice(0, 60)}` : ''}`
 }
 

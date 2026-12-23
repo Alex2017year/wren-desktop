@@ -38,6 +38,8 @@ import type {
   PluginView,
   Settings,
   SettingsUpdate,
+  SchedulerView,
+  TaskInput,
   ToolPolicy,
   SopDraft,
   SopDraftEdit,
@@ -119,6 +121,18 @@ const api = {
     clear: (): Promise<MemoryView> => ipcRenderer.invoke('memory:clear'),
     open: (): Promise<boolean> => ipcRenderer.invoke('memory:open'),
     onChanged: (cb: (v: MemoryView) => void) => on<MemoryView>('memory:changed', cb)
+  },
+  scheduler: {
+    get: (): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:get'),
+    create: (input: TaskInput): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:create', input),
+    update: (id: string, patch: Partial<TaskInput>): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:update', id, patch),
+    setEnabled: (id: string, on: boolean): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:setEnabled', id, on),
+    remove: (id: string): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:remove', id),
+    runNow: (id: string): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:runNow', id),
+    stop: (id: string): Promise<SchedulerView> => ipcRenderer.invoke('scheduler:stop', id),
+    onChanged: (cb: (v: SchedulerView) => void) => on<SchedulerView>('scheduler:changed', cb),
+    /** A notification or the tray asks the window to open a run's conversation or the 定时任务 page. */
+    onOpen: (cb: (t: { conversationId?: string; page?: 'scheduler' }) => void) => on<{ conversationId?: string; page?: 'scheduler' }>('scheduler:open', cb)
   },
   im: {
     extensions: (): Promise<ImExtension[]> => ipcRenderer.invoke('im:extensions'),

@@ -37,6 +37,7 @@ const DEFAULTS: StoredSettings = {
   imReplyStyle: '',
   voice: { ...DEFAULT_VOICE },
   memory: { enabled: true, autoSave: true },
+  background: { keepRunning: true, openAtLogin: false },
   compaction: { auto: true, threshold: 80, contextWindow: 0 }
 }
 
@@ -73,6 +74,7 @@ export class Store {
         deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek },
         voice: { ...DEFAULTS.voice, ...saved.voice },
         memory: { ...DEFAULTS.memory, ...saved.memory },
+        background: { ...DEFAULTS.background, ...saved.background },
         compaction: { ...DEFAULTS.compaction, ...saved.compaction }
       }
     }
@@ -112,6 +114,7 @@ export class Store {
         hasKey: !!s.voice.encryptedKey
       },
       memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave },
+      background: { keepRunning: s.background.keepRunning, openAtLogin: s.background.openAtLogin },
       compaction: { ...s.compaction }
     }
   }
@@ -156,6 +159,10 @@ export class Store {
     if (update.memory) {
       if (typeof update.memory.enabled === 'boolean') s.memory.enabled = update.memory.enabled
       if (typeof update.memory.autoSave === 'boolean') s.memory.autoSave = update.memory.autoSave
+    }
+    if (update.background) {
+      if (typeof update.background.keepRunning === 'boolean') s.background.keepRunning = update.background.keepRunning
+      if (typeof update.background.openAtLogin === 'boolean') s.background.openAtLogin = update.background.openAtLogin
     }
     if (update.compaction) {
       const c = update.compaction
