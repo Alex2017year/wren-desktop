@@ -646,3 +646,28 @@ html.overlay-root { background: transparent; }
 .float-peek-q { flex: 1; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .float-peek-body { overflow-y: auto; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; }
 .float-peek .link { align-self: flex-start; }
+
+/* ---- 记忆 ---- */
+.memory-page .page-title { display: flex; align-items: center; gap: 7px; }
+.memory-page .page-item .page-item-name { flex: 1; }
+.mem-switches { display: flex; flex-direction: column; gap: 9px; margin: 16px 8px 0; padding-top: 14px; border-top: 1px solid var(--border); }
+.mem-switches .switch { font-size: 13px; }
+.mem-switches .switch.dim { opacity: 0.5; }
+.mem-switches p { margin: 0; line-height: 1.5; }
+.mem-add { display: flex; gap: 8px; margin: 6px 0 4px; }
+.mem-add input { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 6px 10px; outline: none; }
+.mem-add input:focus, .mem-row textarea:focus, .mem-rules-text:focus { border-color: var(--accent); }
+.mem-kind { border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 4px 6px; font-size: 12.5px; }
+.mem-empty { border: 1px dashed var(--border); border-radius: 10px; padding: 18px; text-align: center; font-size: 13px; }
+.mem-group h3 { margin: 14px 0 4px; font-size: 13px; }
+.mem-row { display: grid; grid-template-columns: 1fr auto; column-gap: 10px; align-items: center; padding: 8px 10px; border-radius: 9px; border: 1px solid transparent; }
+.mem-row:hover { background: var(--hover); }
+.mem-row .mem-text { grid-column: 1; line-height: 1.45; }
+.mem-row .mem-meta { grid-column: 1; margin-top: 2px; }
+.mem-row .mem-row-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; opacity: 0.35; }
+.mem-row:hover .mem-row-actions, .mem-row.editing .mem-row-actions { opacity: 1; }
+.mem-row.editing { display: flex; flex-direction: column; align-items: stretch; gap: 6px; border-color: var(--border); background: var(--bg); }
+.mem-row.editing .mem-row-actions { align-self: flex-end; align-items: center; }
+.mem-row textarea, .mem-rules-text { border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 6px 10px; outline: none; resize: vertical; line-height: 1.5; }
+.mem-rules-text { min-height: 260px; font-size: 13.5px; }
+.mem-clear { margin-top: 18px; }

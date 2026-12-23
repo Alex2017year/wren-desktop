@@ -18,6 +18,8 @@ export interface ToolDeps {
   plugins?: PluginManager
   im?: ImHub
   companion?: Companion
+  /** Long-term memory tools, offered while memory is on. */
+  memory?: { tools: ToolSpec[]; enabled: () => boolean }
 }
 
 export const BUILTIN_BROWSER = 'builtin:browser'
@@ -38,6 +40,7 @@ export function buildTools(deps: ToolDeps, conv: Pick<Conversation, 'mode' | 'co
     tools.push(...macTools(deps.helper, deps.capturer).filter((t) => t.name === 'mac_list_apps' || t.name === 'mac_ax_tree'))
     if (deps.companion) tools.push(...guideTools(deps.capturer, deps.companion))
   } else if (conv.computerUse) tools.push(...macTools(deps.helper, deps.capturer))
+  if (deps.memory?.enabled()) tools.push(...deps.memory.tools)
   if (deps.plugins) tools.push(...deps.plugins.tools(off))
   return tools as ToolSpec[]
 }

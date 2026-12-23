@@ -29,6 +29,8 @@ import type {
   ImSnapshot,
   ImSuggestions,
   ImTabState,
+  MemoryKind,
+  MemoryView,
   Part,
   PermissionStatus,
   PluginInput,
@@ -103,6 +105,16 @@ const api = {
     reconnect: (id: string): Promise<void> => ipcRenderer.invoke('plugins:reconnect', id),
     importCandidates: (json?: string): Promise<ImportCandidate[]> => ipcRenderer.invoke('plugins:importCandidates', json),
     onChanged: (cb: (list: PluginView[]) => void) => on<PluginView[]>('plugins:changed', cb)
+  },
+  memory: {
+    get: (): Promise<MemoryView> => ipcRenderer.invoke('memory:get'),
+    setRules: (text: string): Promise<MemoryView> => ipcRenderer.invoke('memory:setRules', text),
+    add: (text: string, kind?: MemoryKind): Promise<MemoryView> => ipcRenderer.invoke('memory:add', text, kind),
+    update: (id: string, text: string, kind?: MemoryKind): Promise<MemoryView> => ipcRenderer.invoke('memory:update', id, text, kind),
+    remove: (id: string): Promise<MemoryView> => ipcRenderer.invoke('memory:remove', id),
+    clear: (): Promise<MemoryView> => ipcRenderer.invoke('memory:clear'),
+    open: (): Promise<boolean> => ipcRenderer.invoke('memory:open'),
+    onChanged: (cb: (v: MemoryView) => void) => on<MemoryView>('memory:changed', cb)
   },
   im: {
     extensions: (): Promise<ImExtension[]> => ipcRenderer.invoke('im:extensions'),

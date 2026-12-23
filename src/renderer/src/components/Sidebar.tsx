@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ConversationSummary, ImExtension, PluginView } from '@shared/types'
-import { IconChats, IconEdit, IconGear, IconPlug, IconPlus, IconSearch, IconSidebar, IconTrash } from './icons'
+import { IconChats, IconEdit, IconGear, IconMemory, IconPlug, IconPlus, IconSearch, IconSidebar, IconTrash } from './icons'
 
 function groupByDate(list: ConversationSummary[]): Array<[string, ConversationSummary[]]> {
   const now = new Date()
@@ -38,6 +38,7 @@ export function Sidebar(props: {
   onImExtensions: () => void
   onOpenIm: (ext: ImExtension) => void
   onSettings: () => void
+  onMemory: () => void
 }): React.JSX.Element {
   const ims = props.imExtensions.filter((e) => e.enabled)
   if (props.collapsed)
@@ -58,6 +59,9 @@ export function Sidebar(props: {
         </button>
         <button className="rail-btn" title="IM 扩展" onClick={props.onImExtensions}>
           <IconChats />
+        </button>
+        <button className="rail-btn" title="记忆" onClick={props.onMemory}>
+          <IconMemory />
         </button>
         <div className="rail-ims">
           {ims.slice(0, 6).map((e) => (
@@ -87,6 +91,9 @@ export function Sidebar(props: {
         </button>
         <button className="side-item" onClick={props.onSearch}>
           <IconSearch /> <span>搜索对话</span> <kbd>⌘K</kbd>
+        </button>
+        <button className="side-item" onClick={props.onMemory}>
+          <IconMemory /> <span>记忆</span>
         </button>
       </div>
 

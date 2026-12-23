@@ -137,6 +137,10 @@ function toolLabel(name: string, input: Record<string, unknown>, toolset?: strin
   if (mcp) return `插件 ${mcp[1]} · ${mcp[2]}`
   if (name === 'im_insert_reply') return `IM · 放入输入框 “${String(input.text ?? '').slice(0, 30)}”`
   if (name === 'im_read_chat') return 'IM · 读取当前聊天'
+  if (name === 'memory_write') {
+    const t = String(input.text ?? '').slice(0, 40)
+    return input.action === 'delete' ? `记忆 · 忘掉 ${String(input.id ?? '')}` : input.action === 'update' ? `记忆 · 改成 “${t}”` : `记忆 · 记下 “${t}”`
+  }
   return `${name.replace(/^browser_/, '浏览器 · ').replace(/^mac_/, 'Mac · ').replace(/^im_/, 'IM · ')}${arg ? ` ${String(arg).slice(0, 60)}` : ''}`
 }
 

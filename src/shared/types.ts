@@ -119,6 +119,15 @@ export interface Settings {
   /** How the user likes their IM replies written (tone, length, language). Used for reply suggestions. */
   imReplyStyle: string
   voice: VoiceSettings
+  memory: MemorySettings
+}
+
+/** Long-term memory across conversations. */
+export interface MemorySettings {
+  /** Put your rules and Wren's notes into every conversation, and let Wren add notes. */
+  enabled: boolean
+  /** Wren saves and changes notes on its own (shown in the chat). Off: it asks you first each time. */
+  autoSave: boolean
 }
 
 /** Talk to Wren from anywhere: a global shortcut opens a small voice bar. */
@@ -177,6 +186,7 @@ export interface SettingsUpdate {
   browserFillOnly?: boolean
   imReplyStyle?: string
   voice?: Partial<Omit<VoiceSettings, 'hasKey'>> & { apiKey?: string | null }
+  memory?: Partial<MemorySettings>
 }
 
 export type AgentState =
@@ -745,4 +755,30 @@ export interface SopDraftEdit {
   checks: SopItem[]
   pitfalls: SopItem[]
   deck: SopDeckRecipe[]
+}
+
+// ---------- long-term memory ----------
+
+/** What a note is about; shown as a label and used to group notes in the prompt. */
+export type MemoryKind = 'preference' | 'profile' | 'project' | 'other'
+
+/** One note Wren keeps across conversations. */
+export interface MemoryItem {
+  id: string
+  text: string
+  kind: MemoryKind
+  /** 'model': Wren wrote it in a conversation. 'user': you added or edited it on the memory page. */
+  source: 'model' | 'user'
+  createdAt: number
+  updatedAt: number
+  /** The conversation it was written in, if any. */
+  convId?: string
+}
+
+export interface MemoryView {
+  /** Your own rules, free Markdown (like CLAUDE.md). */
+  rules: string
+  items: MemoryItem[]
+  /** Folder the two files live in. */
+  dir: string
 }
