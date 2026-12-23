@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ConversationSummary, ImExtension, PluginView } from '@shared/types'
-import { IconChats, IconEdit, IconGear, IconMemory, IconPlug, IconPlus, IconSearch, IconSidebar, IconTrash } from './icons'
+import { IconChats, IconClock, IconEdit, IconGear, IconMemory, IconPlug, IconPlus, IconSearch, IconSidebar, IconTrash } from './icons'
 
 function groupByDate(list: ConversationSummary[]): Array<[string, ConversationSummary[]]> {
   const now = new Date()
@@ -39,6 +39,7 @@ export function Sidebar(props: {
   onOpenIm: (ext: ImExtension) => void
   onSettings: () => void
   onMemory: () => void
+  onScheduler: () => void
 }): React.JSX.Element {
   const ims = props.imExtensions.filter((e) => e.enabled)
   if (props.collapsed)
@@ -62,6 +63,9 @@ export function Sidebar(props: {
         </button>
         <button className="rail-btn" title="记忆" onClick={props.onMemory}>
           <IconMemory />
+        </button>
+        <button className="rail-btn" title="定时任务" onClick={props.onScheduler}>
+          <IconClock />
         </button>
         <div className="rail-ims">
           {ims.slice(0, 6).map((e) => (
@@ -94,6 +98,9 @@ export function Sidebar(props: {
         </button>
         <button className="side-item" onClick={props.onMemory}>
           <IconMemory /> <span>记忆</span>
+        </button>
+        <button className="side-item" onClick={props.onScheduler}>
+          <IconClock /> <span>定时任务</span>
         </button>
       </div>
 

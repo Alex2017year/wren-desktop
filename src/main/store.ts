@@ -36,7 +36,8 @@ const DEFAULTS: StoredSettings = {
   browserFillOnly: false,
   imReplyStyle: '',
   voice: { ...DEFAULT_VOICE },
-  memory: { enabled: true, autoSave: true }
+  memory: { enabled: true, autoSave: true },
+  background: { keepRunning: true, openAtLogin: false }
 }
 
 function dataDir(): string {
@@ -71,7 +72,8 @@ export class Store {
         openai: { ...DEFAULTS.openai, ...saved.openai },
         deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek },
         voice: { ...DEFAULTS.voice, ...saved.voice },
-        memory: { ...DEFAULTS.memory, ...saved.memory }
+        memory: { ...DEFAULTS.memory, ...saved.memory },
+        background: { ...DEFAULTS.background, ...saved.background }
       }
     }
   }
@@ -109,7 +111,8 @@ export class Store {
         mode: s.voice.mode,
         hasKey: !!s.voice.encryptedKey
       },
-      memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave }
+      memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave },
+      background: { keepRunning: s.background.keepRunning, openAtLogin: s.background.openAtLogin }
     }
   }
 
@@ -153,6 +156,10 @@ export class Store {
     if (update.memory) {
       if (typeof update.memory.enabled === 'boolean') s.memory.enabled = update.memory.enabled
       if (typeof update.memory.autoSave === 'boolean') s.memory.autoSave = update.memory.autoSave
+    }
+    if (update.background) {
+      if (typeof update.background.keepRunning === 'boolean') s.background.keepRunning = update.background.keepRunning
+      if (typeof update.background.openAtLogin === 'boolean') s.background.openAtLogin = update.background.openAtLogin
     }
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()

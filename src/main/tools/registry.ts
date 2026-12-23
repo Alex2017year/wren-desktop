@@ -20,6 +20,8 @@ export interface ToolDeps {
   companion?: Companion
   /** Long-term memory tools, offered while memory is on. */
   memory?: { tools: ToolSpec[]; enabled: () => boolean }
+  /** schedule_task: set up 定时任务 from a conversation. */
+  scheduler?: ToolSpec[]
 }
 
 export const BUILTIN_BROWSER = 'builtin:browser'
@@ -41,6 +43,7 @@ export function buildTools(deps: ToolDeps, conv: Pick<Conversation, 'mode' | 'co
     if (deps.companion) tools.push(...guideTools(deps.capturer, deps.companion))
   } else if (conv.computerUse) tools.push(...macTools(deps.helper, deps.capturer))
   if (deps.memory?.enabled()) tools.push(...deps.memory.tools)
+  if (deps.scheduler) tools.push(...deps.scheduler)
   if (deps.plugins) tools.push(...deps.plugins.tools(off))
   return tools as ToolSpec[]
 }

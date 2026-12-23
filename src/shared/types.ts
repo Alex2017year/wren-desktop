@@ -120,6 +120,15 @@ export interface Settings {
   imReplyStyle: string
   voice: VoiceSettings
   memory: MemorySettings
+  background: BackgroundSettings
+}
+
+/** Keeping Wren alive for scheduled tasks when its window is closed. */
+export interface BackgroundSettings {
+  /** Closing the window hides it; Wren keeps running in the tray (menu bar) so scheduled tasks still run. */
+  keepRunning: boolean
+  /** Start Wren hidden when you log in (macOS and Windows only). */
+  openAtLogin: boolean
 }
 
 /** Long-term memory across conversations. */
@@ -187,6 +196,7 @@ export interface SettingsUpdate {
   imReplyStyle?: string
   voice?: Partial<Omit<VoiceSettings, 'hasKey'>> & { apiKey?: string | null }
   memory?: Partial<MemorySettings>
+  background?: Partial<BackgroundSettings>
 }
 
 export type AgentState =
@@ -781,4 +791,74 @@ export interface MemoryView {
   items: MemoryItem[]
   /** Folder the two files live in. */
   dir: string
+}
+
+// ---- 定时任务: tasks Wren runs on its own at set times, even with the window closed. ----
+
+/** When a scheduled task runs. Times are local to this computer. */
+export type TaskSchedule =
+  | { kind: 'once'; at: number }
+  /** days: 0 = Sunday … 6 = Saturday; empty or missing = every day. time: "HH:MM". */
+  | { kind: 'daily'; time: string; days?: number[] }
+  | { kind: 'interval'; minutes: number }
+
+export type TaskNotify = 'always' | 'failure' | 'never'
+
+export interface ScheduledTask {
+  id: string
+  name: string
+  /** What Wren is asked to do each time, as if typed in a new message. */
+  prompt: string
+  schedule: TaskSchedule
+  enabled: boolean
+  /** 'new': each run gets its own conversation. 'same': runs continue one conversation (conversationId). */
+  target: 'new' | 'same'
+  conversationId?: string
+  notify: TaskNotify
+  /** Who made it: you on the page, or Wren from a conversation (after you approved). */
+  source: 'user' | 'model'
+  createdAt: number
+  updatedAt: number
+  /** Next time it is due; null when it will not run again (a finished one-off, or switched off). */
+  nextRunAt: number | null
+}
+
+export type TaskRunStatus = 'running' | 'ok' | 'error' | 'skipped' | 'missed' | 'stopped'
+
+export interface TaskRun {
+  id: string
+  taskId: string
+  taskName: string
+  /** When it was due (for manual runs: when it was started). */
+  dueAt: number
+  startedAt: number
+  endedAt?: number
+  status: TaskRunStatus
+  conversationId?: string
+  /** First lines of Wren's answer, or why it failed or was skipped. */
+  summary?: string
+  /** It ran late because Wren was not running (or the computer slept) at the due time. */
+  late?: boolean
+  manual?: boolean
+}
+
+export interface TaskInput {
+  name: string
+  prompt: string
+  schedule: TaskSchedule
+  enabled?: boolean
+  target?: 'new' | 'same'
+  conversationId?: string
+  notify?: TaskNotify
+}
+
+export interface SchedulerView {
+  tasks: ScheduledTask[]
+  /** Newest first. */
+  runs: TaskRun[]
+  /** The task running now, if any (runs go one at a time). */
+  runningTaskId: string | null
+  /** System notifications work here. */
+  notificationsSupported: boolean
+  platform: string
 }

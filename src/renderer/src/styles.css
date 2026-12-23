@@ -671,3 +671,32 @@ html.overlay-root { background: transparent; }
 .mem-row textarea, .mem-rules-text { border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 6px 10px; outline: none; resize: vertical; line-height: 1.5; }
 .mem-rules-text { min-height: 260px; font-size: 13.5px; }
 .mem-clear { margin-top: 18px; }
+
+/* 定时任务 */
+.scheduler-page .page-title { display: flex; align-items: center; gap: 7px; }
+.scheduler-page .task-item .muted { flex: none; }
+.warn-text { color: var(--bad); margin: 0; }
+.task-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; margin: 2px 0 10px; }
+.task-prompt { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.55; margin-bottom: 12px; }
+.task-detail .form-actions .spacer { flex: 1; }
+.task-form .task-prompt-input { font-family: inherit; font-size: 13px; }
+.task-form select { width: 100%; padding: 6px 8px; font-size: 13px; }
+.task-form .seg { margin: 0; align-self: flex-start; }
+.sched-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.task-form .sched-row input.sched-time, .task-form .sched-row input.sched-num, .task-form .sched-row input.sched-at { width: auto; }
+.task-form .sched-row input.sched-num { width: 72px; }
+.task-form .sched-row select { width: auto; }
+.day-chips { display: inline-flex; gap: 6px; }
+.chip { flex: none; box-sizing: border-box; border: 1px solid var(--border); background: var(--bg); border-radius: 99px; width: 28px; min-width: 28px; height: 28px; font-size: 12.5px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.chip.on { background: var(--text); border-color: var(--text); color: var(--bg); }
+.sched-preview { margin-top: -2px; }
+.runs { display: flex; flex-direction: column; gap: 2px; }
+.run-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 9px; }
+.run-row:hover { background: var(--hover); }
+.run-status { flex: none; font-size: 11.5px; border-radius: 6px; padding: 1px 7px; margin-top: 1px; background: var(--hover); color: var(--muted); }
+.run-status.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.run-status.error, .run-status.missed { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.run-status.running { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.run-body { flex: 1; min-width: 0; }
+.run-head { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
+.run-summary { font-size: 12.5px; line-height: 1.5; margin-top: 2px; color: var(--text); overflow-wrap: anywhere; }

@@ -26,6 +26,7 @@ import { SearchDialog, Sidebar } from './components/Sidebar'
 import { PluginsPage } from './components/PluginsPage'
 import { ImExtensionsPage } from './components/ImExtensionsPage'
 import { MemoryPage } from './components/MemoryPage'
+import { SchedulerPage } from './components/SchedulerPage'
 import { IconPanelRight, IconX } from './components/icons'
 
 const SUGGESTIONS: Array<{ text: string; needsIm?: boolean }> = [
@@ -49,7 +50,7 @@ export function App(): React.JSX.Element {
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelExpanded, setPanelExpanded] = useState(false)
   const [sideCollapsed, setSideCollapsed] = useState(() => localStorage.getItem('wren.side') === 'collapsed')
-  const [dialog, setDialog] = useState<'' | 'settings' | 'search' | 'plugins' | 'im' | 'memory'>('')
+  const [dialog, setDialog] = useState<'' | 'settings' | 'search' | 'plugins' | 'im' | 'memory' | 'scheduler'>('')
   const [pluginTarget, setPluginTarget] = useState<string | undefined>()
   const [plugins, setPlugins] = useState<PluginView[]>([])
   const [imExtensions, setImExtensions] = useState<ImExtension[]>([])
@@ -154,6 +155,21 @@ export function App(): React.JSX.Element {
       window.wren.voice.onOpenConversation((id) => {
         void refreshList()
         void open(id)
+      })
+    ]
+    return () => offs.forEach((f) => f())
+  }, [open, refreshList])
+
+  // 定时任务: runs make conversations in the background; a notification or the tray can ask to open one.
+  useEffect(() => {
+    const offs = [
+      window.wren.scheduler.onChanged(() => void refreshList()),
+      window.wren.scheduler.onOpen((t) => {
+        void refreshList()
+        if (t.conversationId) {
+          setDialog('')
+          void open(t.conversationId)
+        } else setDialog('scheduler')
       })
     ]
     return () => offs.forEach((f) => f())
@@ -402,6 +418,7 @@ export function App(): React.JSX.Element {
         onOpenIm={(e) => panel.current?.openIm(e)}
         onSettings={() => setDialog('settings')}
         onMemory={() => setDialog('memory')}
+        onScheduler={() => setDialog('scheduler')}
       />
 
       <main className="chat">
@@ -538,6 +555,18 @@ export function App(): React.JSX.Element {
           onClose={() => setDialog('')}
           onOpenConversation={(id) => {
             setDialog('')
+            void open(id)
+          }}
+        />
+      )}
+      {dialog === 'scheduler' && settings && (
+        <SchedulerPage
+          background={settings.background}
+          onBackground={(b) => saveSettings({ background: b })}
+          onClose={() => setDialog('')}
+          onOpenConversation={(id) => {
+            setDialog('')
+            void refreshList()
             void open(id)
           }}
         />
