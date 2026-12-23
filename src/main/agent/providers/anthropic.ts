@@ -85,17 +85,21 @@ export class AnthropicProvider implements Provider {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const stream = this.client.beta.messages.stream(params as any, { signal: input.signal })
-        let pending = false
+        let timer: ReturnType<typeof setTimeout> | null = null
         stream.on('streamEvent', (_e, snapshot) => {
-          if (pending) return
-          pending = true
-          setTimeout(() => {
-            pending = false
+          if (timer) return
+          timer = setTimeout(() => {
+            timer = null
             input.onPartial(fromAnthropicContent(snapshot.content as BetaContentBlock[]))
           }, 80)
         })
-        const msg = await stream.finalMessage()
-        return finishTurn(msg as BetaMessage, this.model)
+        try {
+          const msg = await stream.finalMessage()
+          return finishTurn(msg as BetaMessage, this.model)
+        } finally {
+          // A partial still waiting would land after the message is committed and show it twice.
+          if (timer) clearTimeout(timer)
+        }
       } catch (err) {
         // The SDK's tolerant parser failed on streamed tool input: retry the request (at most twice).
         // Typed API errors (rate limits, 4xx/5xx) and aborts are rethrown.
