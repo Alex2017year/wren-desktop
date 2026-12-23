@@ -214,6 +214,36 @@ body.resizing webview { pointer-events: none; }
 .notice-error { color: var(--bad); }
 .error-bar { margin: 0 max(24px, calc(50% - 370px)); color: var(--bad); font-size: 13px; }
 
+/* ---------- context compaction ---------- */
+.msg { position: relative; }
+.msg-compact { position: absolute; bottom: -18px; font-size: 11.5px; color: var(--faint); background: none; border: 0; padding: 2px 6px; border-radius: 6px; opacity: 0; transition: opacity 0.12s; cursor: pointer; }
+.msg-user .msg-compact { right: 4px; }
+.msg-assistant .msg-compact { left: -6px; }
+.msg:hover .msg-compact { opacity: 1; }
+.msg-compact:hover { color: var(--accent); background: var(--hover); }
+.compacted { margin: 12px 0; color: var(--muted); font-size: 13px; }
+.compacted > summary { cursor: pointer; user-select: none; }
+.compacted[open] { border-left: 2px solid var(--border); padding-left: 12px; opacity: 0.72; }
+.compaction { margin: 14px 0 18px; }
+.compaction-line { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
+.compaction-rule { flex: 1; height: 1px; background: var(--border); }
+.compaction-label { white-space: nowrap; }
+.compaction-summary { margin: 6px auto 0; max-width: 640px; font-size: 13px; color: var(--muted); }
+.compaction-summary > summary { cursor: pointer; user-select: none; text-align: center; list-style: none; }
+.compaction-summary > summary::-webkit-details-marker { display: none; }
+.compaction-summary[open] { background: var(--panel); border-radius: 10px; padding: 8px 14px; color: var(--text); }
+.compaction-summary[open] > summary { color: var(--muted); margin-bottom: 4px; }
+.ctx-pill { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 2px max(28px, calc(50% - 368px)) 0; font-size: 11.5px; color: var(--faint); }
+.ctx-bar { width: 52px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.ctx-bar > span { display: block; height: 100%; background: var(--faint); }
+.ctx-mid { color: var(--muted); }
+.ctx-mid .ctx-bar > span { background: var(--warn); }
+.ctx-high { color: var(--warn); }
+.ctx-high .ctx-bar > span { background: var(--bad); }
+.ctx-btn { font-size: 11.5px; color: inherit; background: none; border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; cursor: pointer; }
+.ctx-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.ctx-btn:disabled { opacity: 0.5; cursor: default; }
+
 /* ---------- composer ---------- */
 .composer { margin: 6px max(16px, calc(50% - 384px)) 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 24px; padding: 10px 10px 8px 14px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04); position: relative; }
 .composer.big { padding: 14px 12px 10px 18px; border-radius: 26px; box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06); }
@@ -700,3 +730,5 @@ html.overlay-root { background: transparent; }
 .run-body { flex: 1; min-width: 0; }
 .run-head { display: flex; gap: 10px; align-items: baseline; font-size: 13px; }
 .run-summary { font-size: 12.5px; line-height: 1.5; margin-top: 2px; color: var(--text); overflow-wrap: anywhere; }
+.compaction-summary .md h1, .compaction-summary .md h2, .compaction-summary .md h3 { font-size: 13.5px; margin: 10px 0 4px; }
+.compaction-summary .md p, .compaction-summary .md ul { margin: 4px 0; }

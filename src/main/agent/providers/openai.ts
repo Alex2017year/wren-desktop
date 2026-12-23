@@ -161,7 +161,7 @@ export class OpenAIProvider implements Provider {
     return {
       parts,
       stopReason,
-      meta: { model: this.model, stopReason: finish ?? undefined, inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens }
+      meta: { model: this.model, stopReason: finish ?? undefined, inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, contextTokens: usage?.prompt_tokens }
     }
   }
 }

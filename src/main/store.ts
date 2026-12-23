@@ -37,7 +37,8 @@ const DEFAULTS: StoredSettings = {
   imReplyStyle: '',
   voice: { ...DEFAULT_VOICE },
   memory: { enabled: true, autoSave: true },
-  background: { keepRunning: true, openAtLogin: false }
+  background: { keepRunning: true, openAtLogin: false },
+  compaction: { auto: true, threshold: 80, contextWindow: 0 }
 }
 
 function dataDir(): string {
@@ -73,7 +74,8 @@ export class Store {
         deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek },
         voice: { ...DEFAULTS.voice, ...saved.voice },
         memory: { ...DEFAULTS.memory, ...saved.memory },
-        background: { ...DEFAULTS.background, ...saved.background }
+        background: { ...DEFAULTS.background, ...saved.background },
+        compaction: { ...DEFAULTS.compaction, ...saved.compaction }
       }
     }
   }
@@ -112,7 +114,8 @@ export class Store {
         hasKey: !!s.voice.encryptedKey
       },
       memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave },
-      background: { keepRunning: s.background.keepRunning, openAtLogin: s.background.openAtLogin }
+      background: { keepRunning: s.background.keepRunning, openAtLogin: s.background.openAtLogin },
+      compaction: { ...s.compaction }
     }
   }
 
@@ -160,6 +163,13 @@ export class Store {
     if (update.background) {
       if (typeof update.background.keepRunning === 'boolean') s.background.keepRunning = update.background.keepRunning
       if (typeof update.background.openAtLogin === 'boolean') s.background.openAtLogin = update.background.openAtLogin
+    }
+    if (update.compaction) {
+      const c = update.compaction
+      if (typeof c.auto === 'boolean') s.compaction.auto = c.auto
+      if (typeof c.threshold === 'number' && Number.isFinite(c.threshold)) s.compaction.threshold = Math.round(Math.min(95, Math.max(50, c.threshold)))
+      if (typeof c.contextWindow === 'number' && Number.isFinite(c.contextWindow))
+        s.compaction.contextWindow = c.contextWindow <= 0 ? 0 : Math.round(Math.min(10_000_000, Math.max(8000, c.contextWindow)))
     }
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()

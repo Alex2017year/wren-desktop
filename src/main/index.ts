@@ -800,6 +800,11 @@ function registerIpc(): void {
     if (bgRunner.isRunning(id) && task) scheduler.stop(task)
     bgRunner.stop(id)
   })
+  ipcMain.handle('conv:compact', (_e, id: string, uptoMessageId?: string) => {
+    if (bgRunner.isRunning(String(id))) throw new Error('定时任务正在这个对话里运行，等它跑完再压缩。')
+    return runner.compact(String(id), typeof uptoMessageId === 'string' ? uptoMessageId : undefined)
+  })
+  ipcMain.handle('conv:contextUsage', (_e, id: string) => runner.contextUsage(String(id)).catch(() => null))
   ipcMain.on('hud:stop', () => {
     // The HUD stops whatever is driving the Mac.
     for (const id of runner.runningIds()) runner.stop(id)
