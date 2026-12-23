@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { ConfirmAnswer, ConfirmRequest, ToolResultContent } from '@shared/types'
 
-export type ToolGroup = 'browser' | 'mac' | 'control' | 'plugin' | 'im'
+export type ToolGroup = 'browser' | 'mac' | 'control' | 'plugin' | 'im' | 'memory'
 
 export interface ToolContext {
   signal: AbortSignal

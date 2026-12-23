@@ -148,3 +148,9 @@ export const IconMic = svg(
     <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
   </>
 )
+export const IconMemory = svg(
+  <>
+    <path d="M12 4a4 4 0 0 0-4 4v.3A3.5 3.5 0 0 0 5 12a3.5 3.5 0 0 0 2 3.2V16a4 4 0 0 0 5 3.9A4 4 0 0 0 17 16v-.8a3.5 3.5 0 0 0 2-3.2 3.5 3.5 0 0 0-3-3.7V8a4 4 0 0 0-4-4Z" />
+    <path d="M12 4v16M9 10h3M12 14h3" />
+  </>
+)

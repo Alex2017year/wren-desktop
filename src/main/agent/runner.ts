@@ -38,8 +38,8 @@ export interface RunnerDeps {
   computer: ComputerPort
   emit: (e: AgentEvent) => void
   platform?: string
-  /** System prompt for a conversation (default: the built-in one). */
-  system?: (conv: Conversation) => string
+  /** System prompt for a conversation (default: the built-in one). Read once per user message. */
+  system?: (conv: Conversation) => string | Promise<string>
   /** How tools ask the user to approve something (default: approve nothing). */
   confirm?: (req: ConfirmRequest) => Promise<ConfirmAnswer>
   /**
@@ -136,7 +136,7 @@ export class AgentRunner {
       const byName = new Map(tools.map((t) => [t.name, t]))
       const decls = tools.map((t) => ({ name: t.name, description: t.description, inputSchema: toolInputSchema(t) }))
       const system = this.deps.system
-        ? this.deps.system(conv)
+        ? await this.deps.system(conv)
         : systemPrompt({ computerUse: computerOn, platform: this.deps.platform ?? process.platform })
       const confirm = opts.confirm ?? this.deps.confirm ?? (async () => 'deny' as const)
 

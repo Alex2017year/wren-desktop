@@ -17,6 +17,7 @@ import type {
   ImExtensionInput,
   ImSnapshot,
   ImSuggestions,
+  MemoryKind,
   Part,
   PermissionStatus,
   PluginInput,
@@ -58,6 +59,9 @@ import { WorkLog, deckSnapshot, draftSnapshot, type WorkEvent } from './sop/work
 import { SopLibrary } from './sop/library'
 import { SopService, type SopDraftEdit } from './sop/service'
 import { readJSON, writeJSON } from './util/files'
+import { MemoryStore } from './memory/store'
+import { memoryTools } from './memory/tools'
+import { memoryPrompt, SENSITIVE_ZH, sensitiveKind } from './memory/format'
 
 // Chat web apps (WhatsApp Web above all) turn away browsers that don't look like Chrome.
 app.userAgentFallback = app.userAgentFallback
@@ -201,13 +205,24 @@ async function confirmDialog(req: ConfirmRequest): Promise<ConfirmAnswer> {
   return req.allowAlways && r.response === 1 ? 'always' : 'once'
 }
 
+// ---- 长期记忆: your rules + notes Wren keeps, two Markdown files, read into every conversation. ----
+const memory = new MemoryStore(() => join(userData, 'memory'))
+const memoryOn = (): boolean => store.getSettings().memory.enabled
+const memoryToolList = memoryTools(memory, () => store.getSettings().memory)
+memory.on('changed', (v) => send('memory:changed', v))
+
 const runner = new AgentRunner({
   store,
   provider: (_settings, conv) => makeProvider(conv),
-  tools: (conv) => buildTools({ browser, helper, capturer, plugins, im, companion }, conv),
-  system: (conv) => {
+  tools: (conv) =>
+    buildTools({ browser, helper, capturer, plugins, im, companion, memory: { tools: memoryToolList, enabled: memoryOn } }, conv),
+  system: async (conv) => {
     const off = conv.disabledPlugins ?? []
+    const on = memoryOn()
+    const mem = on ? memoryPrompt(await memory.read().catch(() => ({ rules: '', items: [] }))) : ''
     return systemPrompt({
+      memory: mem,
+      memoryWrite: on && conv.mode !== 'chat',
       computerUse: conv.computerUse && conv.mode !== 'chat',
       platform: process.platform,
       mode: conv.mode ?? 'work',
@@ -316,6 +331,10 @@ let activeConvId: string | null = null
 let sopRun: AbortController | null = null
 
 plugins.on('changed', () => send('plugins:changed', plugins.list()))
+
+function isMemoryKind(k: unknown): k is MemoryKind {
+  return k === 'preference' || k === 'profile' || k === 'project' || k === 'other'
+}
 
 function errMsg(err: unknown): string {
   return String((err as Error)?.message ?? err)
@@ -599,6 +618,39 @@ function registerIpc(): void {
     mainWindow?.show()
     mainWindow?.focus()
     send('voice:openConversation', id)
+  })
+
+  ipcMain.handle('memory:get', () => memory.read())
+  /** Secrets never go into memory, whoever writes them: it is read into every conversation. */
+  const noSecrets = (text: string): void => {
+    const k = sensitiveKind(text)
+    if (k) throw new Error(`记忆里不能放密码、密钥、卡号或验证码：这段${SENSITIVE_ZH[k]}。`)
+  }
+  ipcMain.handle('memory:setRules', (_e, text: string) => {
+    noSecrets(String(text ?? ''))
+    return memory.setRules(String(text ?? ''))
+  })
+  ipcMain.handle('memory:add', async (_e, text: string, kind?: string) => {
+    noSecrets(String(text ?? ''))
+    await memory.add({ text: String(text ?? ''), kind: isMemoryKind(kind) ? kind : 'other', source: 'user' })
+    return memory.read()
+  })
+  ipcMain.handle('memory:update', async (_e, id: string, text: string, kind?: string) => {
+    noSecrets(String(text ?? ''))
+    await memory.update(String(id), { text: String(text ?? ''), kind: isMemoryKind(kind) ? kind : undefined }, 'user')
+    return memory.read()
+  })
+  ipcMain.handle('memory:remove', async (_e, id: string) => {
+    await memory.remove(String(id))
+    return memory.read()
+  })
+  ipcMain.handle('memory:clear', async () => {
+    await memory.clear()
+    return memory.read()
+  })
+  ipcMain.handle('memory:open', async () => {
+    await mkdir(memory.folder, { recursive: true })
+    return (await shell.openPath(memory.folder)) === ''
   })
 
   ipcMain.handle('conv:list', () => store.listConversations())

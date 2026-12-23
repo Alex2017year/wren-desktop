@@ -35,7 +35,8 @@ const DEFAULTS: StoredSettings = {
   computerApproval: 'session',
   browserFillOnly: false,
   imReplyStyle: '',
-  voice: { ...DEFAULT_VOICE }
+  voice: { ...DEFAULT_VOICE },
+  memory: { enabled: true, autoSave: true }
 }
 
 function dataDir(): string {
@@ -69,7 +70,8 @@ export class Store {
         anthropic: { ...DEFAULTS.anthropic, ...saved.anthropic },
         openai: { ...DEFAULTS.openai, ...saved.openai },
         deepseek: { ...DEFAULTS.deepseek, ...saved.deepseek },
-        voice: { ...DEFAULTS.voice, ...saved.voice }
+        voice: { ...DEFAULTS.voice, ...saved.voice },
+        memory: { ...DEFAULTS.memory, ...saved.memory }
       }
     }
   }
@@ -106,7 +108,8 @@ export class Store {
         language: s.voice.language,
         mode: s.voice.mode,
         hasKey: !!s.voice.encryptedKey
-      }
+      },
+      memory: { enabled: s.memory.enabled, autoSave: s.memory.autoSave }
     }
   }
 
@@ -146,6 +149,10 @@ export class Store {
       if (v.mode === 'drive' || v.mode === 'guide') s.voice.mode = v.mode
       if (apiKey === null || apiKey === '') delete s.voice.encryptedKey
       else if (typeof apiKey === 'string') s.voice.encryptedKey = encrypt(apiKey.trim())
+    }
+    if (update.memory) {
+      if (typeof update.memory.enabled === 'boolean') s.memory.enabled = update.memory.enabled
+      if (typeof update.memory.autoSave === 'boolean') s.memory.autoSave = update.memory.autoSave
     }
     await writeJSON(join(dataDir(), 'settings.json'), s)
     return this.getSettings()

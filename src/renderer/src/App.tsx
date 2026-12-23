@@ -25,6 +25,7 @@ import { SettingsDialog } from './components/SettingsDialog'
 import { SearchDialog, Sidebar } from './components/Sidebar'
 import { PluginsPage } from './components/PluginsPage'
 import { ImExtensionsPage } from './components/ImExtensionsPage'
+import { MemoryPage } from './components/MemoryPage'
 import { IconPanelRight, IconX } from './components/icons'
 
 const SUGGESTIONS: Array<{ text: string; needsIm?: boolean }> = [
@@ -48,7 +49,7 @@ export function App(): React.JSX.Element {
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelExpanded, setPanelExpanded] = useState(false)
   const [sideCollapsed, setSideCollapsed] = useState(() => localStorage.getItem('wren.side') === 'collapsed')
-  const [dialog, setDialog] = useState<'' | 'settings' | 'search' | 'plugins' | 'im'>('')
+  const [dialog, setDialog] = useState<'' | 'settings' | 'search' | 'plugins' | 'im' | 'memory'>('')
   const [pluginTarget, setPluginTarget] = useState<string | undefined>()
   const [plugins, setPlugins] = useState<PluginView[]>([])
   const [imExtensions, setImExtensions] = useState<ImExtension[]>([])
@@ -400,6 +401,7 @@ export function App(): React.JSX.Element {
         onImExtensions={() => setDialog('im')}
         onOpenIm={(e) => panel.current?.openIm(e)}
         onSettings={() => setDialog('settings')}
+        onMemory={() => setDialog('memory')}
       />
 
       <main className="chat">
@@ -529,6 +531,17 @@ export function App(): React.JSX.Element {
       </div>
 
       {dialog === 'settings' && settings && <SettingsDialog settings={settings} onSave={saveSettings} onClose={() => setDialog('')} />}
+      {dialog === 'memory' && settings && (
+        <MemoryPage
+          settings={settings.memory}
+          onSettings={(m) => saveSettings({ memory: m })}
+          onClose={() => setDialog('')}
+          onOpenConversation={(id) => {
+            setDialog('')
+            void open(id)
+          }}
+        />
+      )}
       {dialog === 'search' && <SearchDialog list={list} onOpen={(id) => void open(id)} onClose={() => setDialog('')} />}
       {dialog === 'plugins' && <PluginsPage plugins={plugins} initial={pluginTarget} onClose={() => setDialog('')} />}
       {dialog === 'im' && (
